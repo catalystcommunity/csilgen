@@ -14,6 +14,7 @@ job:
   disable_run_local: true
 environment:
   CSILGEN_JOB: release-tag
+  VCSSTAR_GIT_TOKEN: "${secret:catalystcommunity/csilgen/release:git}"
   GITHUB_PAT: "${secret:catalystcommunity/ci:githubpat}"
   ASSET_CACHE_ENDPOINT: "${secret:catalystcommunity/asset-cache:endpoint}"
   ASSET_CACHE_BUCKET: "${secret:catalystcommunity/asset-cache:bucket}"

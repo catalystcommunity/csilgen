@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import importlib.util
 import json
@@ -1170,45 +1169,48 @@ def _release_plans(metadata: Mapping[str, Any]) -> List[ReleasePlan]:
     return plans
 
 
-def _configure_git_auth(root: Path, token: str, repository: str) -> None:
-    credential = base64.b64encode(
-        f"x-access-token:{token}".encode("utf-8")
-    ).decode("ascii")
-    _run(
-        (
-            "git",
-            "config",
-            "--local",
-            "http.https://github.com/.extraheader",
-            f"AUTHORIZATION: basic {credential}",
-        ),
-        cwd=root,
-        sensitive=(credential,),
-    )
-    _run(
-        (
-            "git",
-            "config",
-            "--local",
-            "remote.origin.pushurl",
-            f"https://github.com/{repository}.git",
-        ),
-        cwd=root,
-    )
-
-
-def _clear_git_auth(root: Path) -> None:
-    for key in (
-        "http.https://github.com/.extraheader",
-        "remote.origin.pushurl",
-    ):
-        subprocess.run(
-            ("git", "config", "--local", "--unset-all", key),
-            cwd=root,
-            shell=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+def _configure_native_writer(checkout: Path, repository: str, variable: str) -> None:
+    """Give Git the credential for this checkout only."""
+    url = f"https://vcsstar.catalystsquad.com/{repository}.git"
+    if not os.environ.get(variable):
+        raise RuntimeError(f"Missing {variable}")
+    for flags in ([], ["--push"]):
+        origin = subprocess.check_output(
+            ["git", "remote", "get-url", *flags, "--all", "origin"], cwd=checkout, text=True,
         )
+        if origin.splitlines() != [url]:
+            raise RuntimeError(f"Expected the VCSStar origin for {repository}")
+    helper = f"""!f() {{ if test "$1" = get; then printf 'username=git\\npassword=%s\\n' "${variable}"; fi; }}; f"""
+    for args in (
+        ["user.name", "catalystcommunityci"],
+        ["user.email", "ci@catalystcommunity.org"],
+        ["credential.useHttpPath", "true"],
+        ["http.followRedirects", "false"],
+        ["--replace-all", f"credential.{url}.helper", ""],
+        ["--add", f"credential.{url}.helper", helper],
+    ):
+        subprocess.run(["git", "config", "--local", *args], cwd=checkout, check=True)
+
+
+def _wait_for_github_tag(repository: str, tag: str) -> None:
+    ref = f"refs/tags/{tag}"
+    def read(host: str) -> list[str]:
+        return subprocess.check_output(
+            ["git", "ls-remote", "--refs", f"https://{host}/{repository}.git", ref],
+            text=True,
+        ).split()
+    native = read("vcsstar.catalystsquad.com")
+    if len(native) != 2 or native[1] != ref:
+        raise RuntimeError(f"Missing VCSStar tag {tag}")
+    deadline = time.monotonic() + 900
+    while True:
+        github = read("github.com")
+        if github == native:
+            return
+        if github or time.monotonic() >= deadline:
+            raise RuntimeError(f"GitHub does not have {tag} at the VCSStar commit")
+        time.sleep(15)
+
 
 
 def _github_request(
@@ -1357,7 +1359,7 @@ def _fetch_tags(root: Path, repository: str) -> None:
             "fetch",
             "--tags",
             "--force",
-            f"https://github.com/{repository}.git",
+            f"https://vcsstar.catalystsquad.com/{repository}.git",
         ),
         cwd=root,
     )
@@ -1380,6 +1382,13 @@ def _tag_releases(root: Path) -> None:
     repository = os.environ.get(
         "REACTORCIDE_REPO", "catalystcommunity/csilgen"
     )
+    native = "https://vcsstar.catalystsquad.com/catalystcommunity/csilgen.git"
+    if repository != "catalystcommunity/csilgen" or os.environ.get("REACTORCIDE_CI_SOURCE_URL") != native:
+        raise RuntimeError("Expected the trusted CSILgen checkout on VCSStar")
+    sha = _run(("git", "rev-parse", "HEAD"), cwd=root, capture=True).stdout.strip()
+    main = _run(("git", "ls-remote", "--refs", native, "refs/heads/main"), cwd=root, capture=True)
+    if sha != os.environ.get("REACTORCIDE_SHA") or main.stdout.split() != [sha, "refs/heads/main"]:
+        raise RuntimeError("The release checkout does not match the tested main commit")
     _fetch_tags(root, repository)
     preview = _release_plans(_semver_tags(root, dry_run=True))
     changed = [plan for plan in preview if plan.published]
@@ -1396,13 +1405,10 @@ def _tag_releases(root: Path) -> None:
 
     if len(changed) != 1:
         raise RuntimeError("The unified release must create exactly one tag")
-    _promote_merged_pr_assets(root, token, repository, changed[0])
+    _promote_merged_pr_assets(root, changed[0])
 
-    _configure_git_auth(root, token, repository)
-    try:
-        result = _release_plans(_semver_tags(root, dry_run=False))
-    finally:
-        _clear_git_auth(root)
+    _configure_native_writer(root, repository, "VCSSTAR_GIT_TOKEN")
+    result = _release_plans(_semver_tags(root, dry_run=False))
     actual = {plan.tag for plan in result if plan.published}
     expected = {plan.tag for plan in changed}
     if actual != expected:
@@ -1410,43 +1416,34 @@ def _tag_releases(root: Path) -> None:
     log_stdout(f"Pushed {len(actual)} release tag(s) atomically")
 
 
-def _promote_merged_pr_assets(
-    root: Path,
-    token: str,
-    repository: str,
-    plan: ReleasePlan,
-) -> bool:
+def _native_pr_head(root: Path) -> tuple[str, str] | None:
+    """Read the current head and tree from the source repository in the merge event."""
+    if os.environ.get("REACTORCIDE_EVENT_TYPE") != "pull_request_merged":
+        return None
+    head_url = os.environ.get("REACTORCIDE_HEAD_URL", "")
+    if not re.fullmatch(r"https://vcsstar\.catalystsquad\.com/[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+\.git", head_url):
+        return None
+    ref = "refs/heads/" + os.environ.get("REACTORCIDE_HEAD_REF", "")
+    if subprocess.run(("git", "check-ref-format", ref), cwd=root).returncode:
+        return None
+    try:
+        _run(("git", "-c", "http.followRedirects=false", "fetch", "--no-tags", head_url, ref), cwd=root)
+        sha = _run(("git", "rev-parse", "FETCH_HEAD^{commit}"), cwd=root, capture=True)
+        tree = _run(("git", "rev-parse", "FETCH_HEAD^{tree}"), cwd=root, capture=True)
+    except subprocess.CalledProcessError:
+        return None
+    return sha.stdout.strip(), tree.stdout.strip()
+
+
+def _promote_merged_pr_assets(root: Path, plan: ReleasePlan) -> bool:
     pr_number = os.environ.get("REACTORCIDE_PR_NUMBER", "")
-    if not pr_number.isdigit():
-        log_stdout("No PR number is available; the tag workflow will rebuild assets")
+    if not pr_number.isdigit() or plan.source_sha != os.environ.get("REACTORCIDE_SHA"):
         return False
-    api = f"https://api.github.com/repos/{repository}"
-    pull = _github_request("GET", f"{api}/pulls/{pr_number}", token)
-    if not isinstance(pull, dict) or pull.get("merged") is not True:
-        raise RuntimeError("GitHub did not return a merged pull request")
-    base = pull.get("base")
-    base_repo = base.get("repo") if isinstance(base, dict) else None
-    if (
-        not isinstance(base, dict)
-        or base.get("ref") != "main"
-        or not isinstance(base_repo, dict)
-        or base_repo.get("full_name") != repository
-    ):
-        raise RuntimeError("The merged pull request has an unexpected base")
-    if pull.get("merge_commit_sha") != plan.source_sha:
-        raise RuntimeError("The merged pull request does not match the release commit")
-    head = pull.get("head") if isinstance(pull, dict) else None
-    head_sha = head.get("sha") if isinstance(head, dict) else None
-    head_repo = head.get("repo") if isinstance(head, dict) else None
-    head_repository = head_repo.get("full_name") if isinstance(head_repo, dict) else None
-    if (
-        not isinstance(head_sha, str)
-        or not re.fullmatch(r"[0-9a-fA-F]{40,64}", head_sha)
-        or not isinstance(head_repository, str)
-        or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", head_repository)
-    ):
-        log_stdout("The PR head metadata is unavailable; the tag workflow will build assets")
+    head = _native_pr_head(root)
+    if head is None:
+        log_stdout("The native PR head is unavailable. The tag job will build the assets.")
         return False
+    head_sha, head_tree = head
     source_lane = ASSET_CACHE.pr_lane(pr_number, head_sha)
     cache = ASSET_CACHE.S3Cache.from_environment()
     try:
@@ -1462,16 +1459,6 @@ def _promote_merged_pr_assets(
     if manifest.get("release_version") != plan.version:
         log_stdout("The PR cache version is stale; the tag workflow will build assets")
         return False
-    head_api = f"https://api.github.com/repos/{head_repository}"
-    try:
-        head_commit = _github_request(
-            "GET", f"{head_api}/git/commits/{head_sha}", token
-        )
-    except RuntimeError:
-        log_stdout("The PR head tree is unavailable; the tag workflow will build assets")
-        return False
-    tree = head_commit.get("tree") if isinstance(head_commit, dict) else None
-    head_tree = tree.get("sha") if isinstance(tree, dict) else None
     merge_tree = _git_tree(root)
     if manifest.get("source_tree") != head_tree:
         log_stdout("The PR cache tree is stale; the tag workflow will build assets")
@@ -1551,6 +1538,7 @@ def _publish_tag_release(root: Path) -> None:
         raise RuntimeError("GITHUB_PAT is required to publish a release")
     tag = _release_tag_from_environment(root)
     source_sha = _run(("git", "rev-parse", "HEAD"), cwd=root, capture=True)
+    _wait_for_github_tag(repository, tag)
     release = _authorized_release(
         token,
         repository,
