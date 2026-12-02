@@ -966,25 +966,13 @@ class AssetCacheTests(unittest.TestCase):
         self.assertFalse(any("/staging-" in key for key in cache.objects))
 
     def test_missing_pr_lane_uses_tag_build_fallback(self) -> None:
-        pull = {
-            "merged": True,
-            "merge_commit_sha": "b" * 40,
-            "base": {
-                "ref": "main",
-                "repo": {"full_name": "catalystcommunity/csilgen"},
-            },
-            "head": {
-                "sha": "a" * 40,
-                "repo": {"full_name": "example/csilgen"},
-            },
-        }
         plan = PLUGIN.ReleasePlan(
             "csilgen", True, "1.2.3", "csilgen/v1.2.3", "b" * 40, "notes"
         )
         cache = self.MemoryCache()
         with (
-            mock.patch.dict(os.environ, {"REACTORCIDE_PR_NUMBER": "12"}),
-            mock.patch.object(PLUGIN, "_github_request", return_value=pull),
+            mock.patch.dict(os.environ, {"REACTORCIDE_PR_NUMBER": "12", "REACTORCIDE_SHA": plan.source_sha}),
+            mock.patch.object(PLUGIN, "_native_pr_head", return_value=("a" * 40, "c" * 40)),
             mock.patch.object(
                 PLUGIN.ASSET_CACHE.S3Cache,
                 "from_environment",
@@ -992,7 +980,7 @@ class AssetCacheTests(unittest.TestCase):
             ),
         ):
             promoted = PLUGIN._promote_merged_pr_assets(
-                ROOT, "token", "catalystcommunity/csilgen", plan
+                ROOT, plan
             )
 
         self.assertFalse(promoted)
@@ -1024,25 +1012,13 @@ class AssetCacheTests(unittest.TestCase):
         objects[
             PLUGIN.ASSET_CACHE.object_key(lane, PLUGIN.ASSET_CACHE.MANIFEST)
         ] = PLUGIN.ASSET_CACHE.encode_manifest(manifest)
-        pull = {
-            "merged": True,
-            "merge_commit_sha": "b" * 40,
-            "base": {
-                "ref": "main",
-                "repo": {"full_name": "catalystcommunity/csilgen"},
-            },
-            "head": {
-                "sha": "a" * 40,
-                "repo": {"full_name": "example/csilgen"},
-            },
-        }
         plan = PLUGIN.ReleasePlan(
             "csilgen", True, "1.2.3", "csilgen/v1.2.3", "b" * 40, "notes"
         )
         cache = self.MemoryCache(objects)
         with (
-            mock.patch.dict(os.environ, {"REACTORCIDE_PR_NUMBER": "12"}),
-            mock.patch.object(PLUGIN, "_github_request", return_value=pull),
+            mock.patch.dict(os.environ, {"REACTORCIDE_PR_NUMBER": "12", "REACTORCIDE_SHA": plan.source_sha}),
+            mock.patch.object(PLUGIN, "_native_pr_head", return_value=("a" * 40, "c" * 40)),
             mock.patch.object(
                 PLUGIN.ASSET_CACHE.S3Cache,
                 "from_environment",
@@ -1050,7 +1026,7 @@ class AssetCacheTests(unittest.TestCase):
             ),
         ):
             promoted = PLUGIN._promote_merged_pr_assets(
-                ROOT, "token", "catalystcommunity/csilgen", plan
+                ROOT, plan
             )
 
         self.assertFalse(promoted)
