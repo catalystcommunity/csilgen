@@ -1,8 +1,8 @@
-alias Csilgen.Generated.{Contact, Holder, LookupReadCountsOutput}
+alias Csilgen.Generated.{Contact, Position, Holder, LookupReadCountsOutput}
 
 # Decode each vector as the type its kind names; re-encode the rows that must decode.
 [path] = System.argv()
-modules = %{"holder" => Holder, "contact" => Contact, "output" => LookupReadCountsOutput}
+modules = %{"position" => Position, "holder" => Holder, "contact" => Contact, "output" => LookupReadCountsOutput}
 
 failures =
   path

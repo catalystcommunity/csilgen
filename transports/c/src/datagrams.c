@@ -18,6 +18,12 @@ void csil_datagram_init(csil_datagram *d, uint64_t op_ord, uint64_t seq,
 
 csil_err csil_datagram_encode(const csil_datagram *d, uint8_t **out,
                               size_t *out_len) {
+    return csil_datagram_encode_with_limit(d, CSIL_MAX_DATAGRAM_DEFAULT, out, out_len);
+}
+
+csil_err csil_datagram_encode_with_limit(const csil_datagram *d, size_t max, uint8_t **out,
+                              size_t *out_len) {
+    if (d->payload_len > max) return CSIL_ERR_FRAME_TOO_LARGE;
     csil_buf b;
     csil_buf_init(&b);
     csil_err e = csil_cbor_write_array_head(&b, 4);
@@ -36,6 +42,10 @@ csil_err csil_datagram_encode(const csil_datagram *d, uint8_t **out,
     if (e) {
         csil_buf_dispose(&b);
         return e;
+    }
+    if (b.len > max) {
+        csil_buf_dispose(&b);
+        return CSIL_ERR_FRAME_TOO_LARGE;
     }
     *out = b.data;
     *out_len = b.len;
@@ -114,7 +124,13 @@ void csil_compact_datagram_set_epoch(csil_compact_datagram *d, uint8_t epoch) {
 
 csil_err csil_compact_datagram_encode(const csil_compact_datagram *d, uint8_t **out,
                                       size_t *out_len) {
+    return csil_compact_datagram_encode_with_limit(d, CSIL_MAX_DATAGRAM_DEFAULT, out, out_len);
+}
+
+csil_err csil_compact_datagram_encode_with_limit(const csil_compact_datagram *d, size_t max, uint8_t **out,
+                                      size_t *out_len) {
     size_t header = d->has_epoch ? 5 : 4;
+    if (header > max || d->body_len > max - header) return CSIL_ERR_FRAME_TOO_LARGE;
     size_t total = header + d->body_len;
     uint8_t *buf = malloc(total ? total : 1);
     if (!buf) {

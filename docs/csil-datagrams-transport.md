@@ -31,8 +31,11 @@ Three constraints shape every decision here and do not apply to RPC or Events:
    fields.
 3. **MTU is a hard ceiling.** A datagram MUST fit a single path packet. The
    conservative safe size across UDP/WebRTC/QUIC is **1200 bytes total**
-   (envelope + payload). Messages larger than the channel's negotiated max are
-   **not this transport's problem** (see Non-goals).
+   (envelope + payload). The encoder must reject a datagram above the
+   channel limit. Use 1200 bytes if the carrier does not specify a limit.
+   In Rust, call `encode_with_limit(max)` on `Datagram` or `CompactDatagram`
+   to use the negotiated limit. Both methods count the complete header.
+   A packet that equals the limit is valid.
 
 A datagram channel is **single-purpose**: it is bound to one CSIL service at
 channel setup (out of band — the WebRTC/SDP signaling, the QUIC connection setup,

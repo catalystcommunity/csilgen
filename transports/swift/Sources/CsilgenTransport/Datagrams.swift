@@ -19,8 +19,10 @@ public struct Datagram: Equatable, Sendable {
         self.payload = payload
     }
 
-    public func encode() -> [UInt8] {
-        encodeValue(.array([.uint(csilVersion), .uint(opOrd), .uint(seq), tag24(payload)]))
+    public func encode(max: Int = maxDatagramDefault) throws -> [UInt8] {
+        let out = encodeValue(.array([.uint(csilVersion), .uint(opOrd), .uint(seq), tag24(payload)]))
+        guard out.count <= max else { throw TransportError.frameTooLarge(got: out.count, maximum: max) }
+        return out
     }
 
     public static func decode(_ b: [UInt8]) throws -> Datagram {
@@ -67,7 +69,7 @@ public struct CompactDatagram: Equatable, Sendable {
     private static let compactVer: UInt8 = 1
     private static let flagEpoch: UInt8 = 0b0001
 
-    public func encode() -> [UInt8] {
+    public func encode(max: Int = maxDatagramDefault) throws -> [UInt8] {
         let flags: UInt8 = epoch != nil ? Self.flagEpoch : 0
         var out: [UInt8] = []
         out.reserveCapacity(5 + body.count)
@@ -77,6 +79,7 @@ public struct CompactDatagram: Equatable, Sendable {
         out.append(UInt8(seq & 0xff))
         if let epoch { out.append(epoch) }
         out.append(contentsOf: body)
+        guard out.count <= max else { throw TransportError.frameTooLarge(got: out.count, maximum: max) }
         return out
     }
 

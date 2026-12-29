@@ -27,12 +27,18 @@ public final class Datagrams {
         }
 
         public byte[] encode() {
+            return encode(MAX_DATAGRAM_DEFAULT);
+        }
+
+        public byte[] encode(int max) {
             List<CborValue> arr = new ArrayList<>(4);
             arr.add(new CUint(VERSION));
             arr.add(new CUint(opOrd));
             arr.add(new CUint(seq));
             arr.add(tag24(payload));
-            return Cbor.encode(new CArray(arr));
+            byte[] out = Cbor.encode(new CArray(arr));
+            if (out.length > max) throw new FrameTooLargeException(out.length, max);
+            return out;
         }
 
         public static Datagram decode(byte[] b) {
@@ -102,6 +108,10 @@ public final class Datagrams {
         }
 
         public byte[] encode() {
+            return encode(MAX_DATAGRAM_DEFAULT);
+        }
+
+        public byte[] encode(int max) {
             int flags = epoch != null ? FLAG_EPOCH : 0;
             int headLen = epoch != null ? 5 : 4;
             byte[] out = new byte[headLen + body.length];
@@ -115,6 +125,7 @@ public final class Datagrams {
                 bodyStart = 5;
             }
             System.arraycopy(body, 0, out, bodyStart, body.length);
+            if (out.length > max) throw new FrameTooLargeException(out.length, max);
             return out;
         }
 

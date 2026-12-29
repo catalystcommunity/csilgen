@@ -881,7 +881,10 @@ fn first_channel_example(input: &WasmGeneratorInput) -> Option<ChannelExample> {
             continue;
         };
         for op in &def.operations {
-            if !matches!(op.direction, CsilServiceDirection::Bidirectional) {
+            if !matches!(
+                op.direction,
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+            ) {
                 continue;
             }
             let success = success_type(op.success_output());
@@ -927,7 +930,7 @@ fn java_handler_stub_methods(def: &CsilServiceDefinition) -> String {
                     ));
                 }
             }
-            CsilServiceDirection::Bidirectional => {
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay => {
                 let input = map_type(&op.input_type);
                 out.push_str(&format!(
                     "        @Override\n        public void {camel}({input} msg) {{\n            System.out.println(\"event {camel} \" + msg);\n        }}\n"
@@ -2376,39 +2379,77 @@ fn emit_record_codec(
 
     let mut out = String::new();
     out.push_str(&format!("    static CborValue enc{class}({class} v) {{\n"));
-    out.push_str(&format!(
-        "        java.util.List<CborEntry> csilEntries = new java.util.ArrayList<>({});\n",
-        named.len()
-    ));
-    for (member, wire, entry) in &canonical {
-        let wire_lit = java_string(wire);
-        let enc = java_enc_value(
-            &entry.value_type,
-            &format!("v.{member}()"),
-            records,
-            aliases,
-            choices,
-            0,
-        );
-        if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
-            // An absent optional is omitted from the map entirely (wire contract).
-            out.push_str(&format!("        if (v.{member}() != null) {{\n"));
-            out.push_str(&format!(
-                "            csilEntries.add(new CborEntry(new CborText({wire_lit}), {enc}));\n"
-            ));
-            out.push_str("        }\n");
-        } else {
-            out.push_str(&format!(
-                "        csilEntries.add(new CborEntry(new CborText({wire_lit}), {enc}));\n"
-            ));
+    if group.compact {
+        out.push_str("        var slots = new java.util.ArrayList<CborValue>();\n");
+        for (member, _, entry) in &named {
+            let value = java_enc_value(
+                &entry.value_type,
+                &format!("v.{member}()"),
+                records,
+                aliases,
+                choices,
+                0,
+            );
+            let slot = if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
+                format!("v.{member}() == null ? new CborNull() : {value}")
+            } else {
+                value
+            };
+            out.push_str(&format!("        slots.add({slot});\n"));
         }
+        out.push_str("        return new CborArray(slots);\n    }\n\n");
+    } else {
+        out.push_str(&format!(
+            "        java.util.List<CborEntry> csilEntries = new java.util.ArrayList<>({});\n",
+            named.len()
+        ));
+        for (member, wire, entry) in &canonical {
+            let wire_lit = java_string(wire);
+            let enc = java_enc_value(
+                &entry.value_type,
+                &format!("v.{member}()"),
+                records,
+                aliases,
+                choices,
+                0,
+            );
+            if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
+                // An absent optional is omitted from the map entirely (wire contract).
+                out.push_str(&format!("        if (v.{member}() != null) {{\n"));
+                out.push_str(&format!(
+                    "            csilEntries.add(new CborEntry(new CborText({wire_lit}), {enc}));\n"
+                ));
+                out.push_str("        }\n");
+            } else {
+                out.push_str(&format!(
+                    "        csilEntries.add(new CborEntry(new CborText({wire_lit}), {enc}));\n"
+                ));
+            }
+        }
+        out.push_str("        return new CborMap(csilEntries);\n    }\n\n");
     }
-    out.push_str("        return new CborMap(csilEntries);\n    }\n\n");
 
     out.push_str(&format!(
         "    static {class} dec{class}(CborValue csilRoot) {{\n"
     ));
-    for (member, wire, entry) in &named {
+    if group.compact {
+        out.push_str(&format!("        var csilSlots = asArray(csilRoot);\n        if (csilSlots.size() != {}) throw new CsilCborException(\"invalid compact record\");\n",named.len()));
+    }
+    for (index, (member, wire, entry)) in named.iter().enumerate() {
+        if group.compact {
+            let slot = format!("csilSlots.get({index})");
+            let dec = java_dec_value(&entry.value_type, &slot, records, aliases, choices, 0);
+            let (ty, value) = if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
+                (
+                    map_type_boxed(&entry.value_type),
+                    format!("{slot} instanceof CborNull ? null : {dec}"),
+                )
+            } else {
+                (map_type(&entry.value_type), dec)
+            };
+            out.push_str(&format!("        {ty} {member} = {value};\n"));
+            continue;
+        }
         let wire_lit = java_string(wire);
         if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
             // A missing optional key leaves the field null; a present one decodes into
@@ -3381,7 +3422,7 @@ fn generate_server_interface(
                 };
                 format!("    {output} {camel}({params});\n")
             }
-            CsilServiceDirection::Bidirectional => {
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay => {
                 // Fire-and-forget inbound: the host's plumbing pulls a frame and hands
                 // it to the router, which decodes and dispatches here.
                 let input = map_type(&op.input_type);
@@ -3448,7 +3489,10 @@ fn generate_router(
         ));
         code.push_str("        switch (method) {\n");
         for op in &service.operations {
-            if !matches!(op.direction, CsilServiceDirection::Bidirectional) {
+            if !matches!(
+                op.direction,
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+            ) {
                 continue;
             }
             let m = &op.name;
@@ -3476,7 +3520,10 @@ fn generate_router(
             ));
             let mut first = true;
             for op in &service.operations {
-                if !matches!(op.direction, CsilServiceDirection::Bidirectional) {
+                if !matches!(
+                    op.direction,
+                    CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+                ) {
                     continue;
                 }
                 let Some(op_id) = op.wire_id else { continue };
@@ -3638,9 +3685,12 @@ fn is_null_input(type_expr: &CsilTypeExpression) -> bool {
 }
 
 fn service_has_channel_ops(def: &CsilServiceDefinition) -> bool {
-    def.operations
-        .iter()
-        .any(|op| matches!(op.direction, CsilServiceDirection::Bidirectional))
+    def.operations.iter().any(|op| {
+        matches!(
+            op.direction,
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+        )
+    })
 }
 
 fn service_has_pushable_ops(def: &CsilServiceDefinition) -> bool {
@@ -4153,7 +4203,7 @@ const CODEC_RUNTIME_JAVA: &str = r#"    /** A minimal canonical-CBOR value tree:
      * them. The declared length is checked against the remaining input, but one input
      * byte can become a much larger value, so reserving the full declared length lets a
      * small frame reserve a large multiple of its size at every nesting level. */
-    private static final int PREALLOC_LIMIT = 1024;
+    private static final int PREALLOC_LIMIT = 1;
 
     private static CborValue dec(byte[] b, int[] pos, int depth) {
         if (depth > 64) {
@@ -4938,6 +4988,7 @@ mod tests {
     #[test]
     fn optional_bytes_encodes_on_presence_not_emptiness() {
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 bare("id", builtin("text"), None),
                 bare("payload", builtin("bytes"), Some(CsilOccurrence::Optional)),
@@ -4970,6 +5021,7 @@ mod tests {
     #[test]
     fn record_maps_snake_fields_to_camel_keeps_wire_name() {
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 bare("current_state", builtin("text"), None),
                 bare(
@@ -5009,6 +5061,7 @@ mod tests {
     #[test]
     fn timestamp_and_decimal_map_to_jdk_types() {
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 bare("created_at", builtin("timestamp"), None),
                 bare("amount", builtin("decimal"), None),
@@ -5043,6 +5096,7 @@ mod tests {
             return;
         }
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![bare("at", builtin("timestamp"), None)],
         };
         let files = generate_java(&input_for(
@@ -5098,6 +5152,7 @@ mod tests {
     #[test]
     fn cddl_time_is_an_instant_with_a_tag_1_codec() {
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![bare("at", builtin("cddl_time"), None)],
         };
         let files = generate_java(&input_for(
@@ -5117,6 +5172,7 @@ mod tests {
             vec![rule(
                 "Plain",
                 CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![bare("n", builtin("int"), None)],
                 }),
             )],
@@ -5142,6 +5198,7 @@ mod tests {
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/interop/epoch-vectors");
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![bare("at", builtin("cddl_time"), None)],
         };
         let files = generate_java(&input_for(
@@ -5263,6 +5320,7 @@ public final class Driver {
             CsilValidationConstraint::MaxLength(10),
         ));
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![entry],
         };
         let files = generate_java(&input_for(
@@ -5322,9 +5380,11 @@ public final class Driver {
         };
         // The request/response must be records for the typed-codec path to engage.
         let request = CsilGroupExpression {
+            compact: false,
             entries: vec![bare("queue", builtin("text"), None)],
         };
         let response = CsilGroupExpression {
+            compact: false,
             entries: vec![bare("uuid", builtin("text"), None)],
         };
         let files = generate_java(&input_for(
@@ -5416,6 +5476,7 @@ public final class Driver {
             wire_id: None,
         };
         let member = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 bare(
                     "id",
@@ -5426,6 +5487,7 @@ public final class Driver {
             ],
         };
         let list_req = CsilGroupExpression {
+            compact: false,
             entries: vec![bare(
                 "limit",
                 builtin("uint"),
@@ -5518,6 +5580,7 @@ public final class Driver {
                 rule(
                     "Pong",
                     CsilRuleType::GroupDef(CsilGroupExpression {
+                        compact: false,
                         entries: vec![bare("ok", builtin("bool"), None)],
                     }),
                 ),
@@ -5626,6 +5689,7 @@ public final class Driver {
                 rule(
                     "Pong",
                     CsilRuleType::GroupDef(CsilGroupExpression {
+                        compact: false,
                         entries: vec![bare("ok", builtin("bool"), None)],
                     }),
                 ),
@@ -5652,7 +5716,10 @@ public final class Driver {
         let err = generate_java(&input_for(
             vec![rule(
                 "M",
-                CsilRuleType::GroupDef(CsilGroupExpression { entries: vec![] }),
+                CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
+                    entries: vec![],
+                }),
             )],
             "java-bogus",
         ));
@@ -5675,6 +5742,7 @@ public final class Driver {
         };
         let bio = bare("bio", bounded_ty, None);
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![described, bio],
         };
         let mut r = rule("Profile", CsilRuleType::GroupDef(group));
@@ -5754,6 +5822,7 @@ public final class Driver {
     /// the `submit-task` operation.
     fn corndogs_rules() -> Vec<CsilRule> {
         let task = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 bare("uuid", builtin("text"), None),
                 bare("current_state", builtin("text"), None),
@@ -5779,6 +5848,7 @@ public final class Driver {
             ],
         };
         let request = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 bare(
                     "task",
@@ -5804,11 +5874,13 @@ public final class Driver {
         // A record reachable only through a map-of-record alias, to prove the alias arm
         // recurses into the per-record codec (`M = {* text => SomeRecord}`).
         let item = CsilGroupExpression {
+            compact: false,
             entries: vec![bare("name", builtin("text"), None)],
         };
         // A record whose fields are transparent map aliases — the regression case: a named
         // map alias must round-trip, not stub to an empty map.
         let bag = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 bare(
                     "counts",
@@ -6192,6 +6264,7 @@ public final class Driver {
         let order = rule(
             "Order",
             CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare(
                     "status",
                     CsilTypeExpression::Reference("OrderStatus".to_string()),
@@ -6363,6 +6436,7 @@ public final class MixedUnionDriver {
         let holder = rule(
             "MixedKindHolder",
             CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare(
                     "status",
                     CsilTypeExpression::Reference("MixedKindStatus".to_string()),
@@ -6530,6 +6604,7 @@ public final class MixedKindEnumDriver {
         let payload = rule(
             "InlineChoicePayload",
             CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare("detail", builtin("text"), None)],
             }),
         );
@@ -6576,6 +6651,7 @@ public final class MixedKindEnumDriver {
             occurrence: Some(CsilOccurrence::ZeroOrMore),
         };
         let coord = CsilTypeExpression::Tuple(CsilGroupExpression {
+            compact: false,
             entries: vec![
                 tuple_entry(builtin("int")),
                 tuple_entry(CsilTypeExpression::Choice(vec![
@@ -6587,6 +6663,7 @@ public final class MixedKindEnumDriver {
             ],
         });
         let nested = CsilTypeExpression::Group(CsilGroupExpression {
+            compact: false,
             entries: vec![bare(
                 "kind",
                 CsilTypeExpression::Choice(vec![
@@ -6601,6 +6678,7 @@ public final class MixedKindEnumDriver {
         let record = rule(
             "InlineChoiceRecord",
             CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     bare("status", status, None),
                     bare("priority", priority, Some(CsilOccurrence::Optional)),
@@ -6811,12 +6889,14 @@ public final class MixedKindEnumDriver {
         let user_data = rule(
             "UserData",
             CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare("value", builtin("text"), None)],
             }),
         );
         let user = rule(
             "User",
             CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare(
                     "data",
                     CsilTypeExpression::Choice(vec![
@@ -7312,6 +7392,7 @@ public final class PomCheck {
         let ping = rule(
             "Ping",
             CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     bare("message", builtin("text"), None),
                     bare("nonce", builtin("int"), None),
@@ -7321,12 +7402,14 @@ public final class PomCheck {
         let chat_msg = rule(
             "ChatMsg",
             CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare("body", builtin("text"), None)],
             }),
         );
         let chat_reply = rule(
             "ChatReply",
             CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare("ok", builtin("bool"), None)],
             }),
         );
@@ -7358,6 +7441,7 @@ public final class PomCheck {
             rules.push(rule(
                 "Oops",
                 CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![bare("reason", builtin("text"), None)],
                 }),
             ));
@@ -7592,6 +7676,7 @@ public final class PomCheck {
             vec![rule(
                 "Money",
                 CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![bare("amount", builtin("int"), None)],
                 }),
             )],
@@ -7763,6 +7848,7 @@ public final class PomCheck {
             wire_id: None,
         };
         let group = || CsilGroupExpression {
+            compact: false,
             entries: vec![bare("code", builtin("uint"), None)],
         };
         let files = generate_java(&input_for(
@@ -7810,6 +7896,7 @@ public final class PomCheck {
                 rule(
                     name,
                     CsilRuleType::GroupDef(CsilGroupExpression {
+                        compact: false,
                         entries: vec![bare("code", builtin("uint"), None)],
                     }),
                 )
@@ -7885,6 +7972,7 @@ public final class PomCheck {
         rule(
             name,
             CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: fields
                     .iter()
                     .map(|(key, ty)| bare(key, reference_or_builtin(ty), None))
@@ -8197,12 +8285,14 @@ public class Driver {
     #[test]
     fn synthesized_rule_that_clashes_is_renamed() {
         let inline = CsilTypeExpression::Group(CsilGroupExpression {
+            compact: false,
             entries: vec![bare("x", builtin("int"), None)],
         });
         let rules = vec![
             rule(
                 "SvcDoIt",
                 CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![bare("request", inline, None)],
                 }),
             ),

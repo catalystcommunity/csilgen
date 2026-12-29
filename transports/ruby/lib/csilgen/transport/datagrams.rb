@@ -20,8 +20,10 @@ module Csilgen
           super
         end
 
-        def encode
-          Conventions.encode_value([Conventions::VERSION, op_ord, seq, Conventions.tag24(payload)])
+        def encode(maximum = MAX_DATAGRAM_DEFAULT)
+          out = Conventions.encode_value([Conventions::VERSION, op_ord, seq, Conventions.tag24(payload)])
+          raise FrameTooLargeError.new(out.bytesize, maximum) if out.bytesize > maximum
+          out
         end
 
         def self.decode(data)
@@ -56,7 +58,7 @@ module Csilgen
 
         def with_epoch(new_epoch) = with(epoch: new_epoch)
 
-        def encode
+        def encode(maximum = MAX_DATAGRAM_DEFAULT)
           flags = epoch.nil? ? 0 : FLAG_EPOCH
           out = +"".b
           out << [(COMPACT_VER << 4) | (flags & 0x0F)].pack("C")
@@ -64,6 +66,7 @@ module Csilgen
           out << [seq & 0xFFFF].pack("n")
           out << [epoch & 0xFF].pack("C") unless epoch.nil?
           out << body.b
+          raise FrameTooLargeError.new(out.bytesize, maximum) if out.bytesize > maximum
           out
         end
 

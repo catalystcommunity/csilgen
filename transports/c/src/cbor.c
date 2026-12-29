@@ -460,7 +460,7 @@ static bool valid_utf8(const uint8_t *s, size_t n) {
  * become a much larger value, so reserving the full declared length lets a small
  * frame reserve a large multiple of its size at every nesting level. Past this
  * bound, the storage doubles only as elements are actually read. */
-#define CSIL_PREALLOC_LIMIT 1024u
+#define CSIL_PREALLOC_LIMIT 1u
 
 /* A bump arena cannot resize in place, so growth copies into a fresh allocation.
  * The abandoned block is freed with the arena; doubling keeps that waste below

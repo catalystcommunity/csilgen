@@ -48,7 +48,10 @@ fn entry(name: &str, value_type: CsilTypeExpression) -> CsilGroupEntry {
 }
 
 fn group(entries: Vec<CsilGroupEntry>) -> CsilGroupExpression {
-    CsilGroupExpression { entries }
+    CsilGroupExpression {
+        compact: false,
+        entries,
+    }
 }
 
 fn rule(name: &str, rule_type: CsilRuleType) -> CsilRule {

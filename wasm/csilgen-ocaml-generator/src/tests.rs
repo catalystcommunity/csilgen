@@ -128,6 +128,7 @@ fn optional_field_wraps_in_option() {
 #[test]
 fn record_emits_labelled_fields() {
     let group = CsilGroupExpression {
+        compact: false,
         entries: vec![
             bare_entry("subject", builtin("text")),
             bare_entry("weight", builtin("int")),
@@ -146,7 +147,10 @@ fn record_emits_labelled_fields() {
 
 #[test]
 fn empty_record_is_unit() {
-    let group = CsilGroupExpression { entries: vec![] };
+    let group = CsilGroupExpression {
+        compact: false,
+        entries: vec![],
+    };
     assert_eq!(generate_record("Empty", &group), "type empty = unit");
 }
 
@@ -228,6 +232,7 @@ fn type_decls_join_with_and() {
 #[test]
 fn timestamp_and_decimal_get_wire_doc() {
     let group = CsilGroupExpression {
+        compact: false,
         entries: vec![
             bare_entry("created_at", builtin("timestamp")),
             bare_entry("amount", builtin("decimal")),
@@ -445,7 +450,10 @@ fn bare_entry(name: &str, value_type: CsilTypeExpression) -> CsilGroupEntry {
 fn group_rule(name: &str, entries: Vec<CsilGroupEntry>) -> CsilRule {
     CsilRule {
         name: name.to_string(),
-        rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+        rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
+            entries,
+        }),
         position: pos(),
         doc_comments: vec![],
     }
@@ -981,6 +989,7 @@ fn inline_group_field_hoists_to_synthesized_record() {
             vec![bare_entry(
                 "metadata",
                 CsilTypeExpression::Group(CsilGroupExpression {
+                    compact: false,
                     entries: vec![bare_entry("created", builtin("int"))],
                 }),
             )],
@@ -1326,6 +1335,7 @@ fn torture_spec() -> CsilSpecSerialized {
             bare_entry(
                 "coord",
                 CsilTypeExpression::Tuple(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         tuple_entry(builtin("int")),
                         tuple_entry(mixed_choice("origin")),
@@ -1348,11 +1358,13 @@ fn torture_spec() -> CsilSpecSerialized {
             bare_entry(
                 "nested",
                 CsilTypeExpression::Group(CsilGroupExpression {
+                    compact: false,
                     entries: vec![bare_entry(
                         "inner",
                         CsilTypeExpression::Array {
                             element_type: Box::new(CsilTypeExpression::Group(
                                 CsilGroupExpression {
+                                    compact: false,
                                     entries: vec![bare_entry("deep", mixed_choice("leaf"))],
                                 },
                             )),
@@ -1601,6 +1613,7 @@ fn record_typedef(name: &str, entries: Vec<CsilGroupEntry>) -> CsilRule {
     CsilRule {
         name: name.to_string(),
         rule_type: CsilRuleType::TypeDef(CsilTypeExpression::Group(CsilGroupExpression {
+            compact: false,
             entries,
         })),
         position: pos(),
@@ -3010,6 +3023,7 @@ fn shapes_spec() -> CsilSpecSerialized {
     let tuple = |name: &str, tag: &str, value: (&str, CsilTypeExpression)| CsilRule {
         name: name.into(),
         rule_type: CsilRuleType::TypeDef(CsilTypeExpression::Tuple(CsilGroupExpression {
+            compact: false,
             entries: vec![
                 bare_entry(
                     "tag",
@@ -3043,6 +3057,7 @@ fn shapes_spec() -> CsilSpecSerialized {
             vec![unary_op(
                 "get",
                 CsilTypeExpression::Group(CsilGroupExpression {
+                    compact: false,
                     entries: vec![bare_entry("id", builtin("int"))],
                 }),
                 reference("Flags"),

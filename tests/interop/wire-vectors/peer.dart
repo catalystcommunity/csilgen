@@ -12,6 +12,7 @@ String hex(List<int> b) =>
     b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
 
 Uint8List roundTrip(String kind, List<int> input) => switch (kind) {
+  'position' => Position.fromCbor(input).toCbor(),
   'holder' => Holder.fromCbor(input).toCbor(),
   'contact' => Contact.fromCbor(input).toCbor(),
   'output' => LookupReadCountsOutput.fromCbor(input).toCbor(),

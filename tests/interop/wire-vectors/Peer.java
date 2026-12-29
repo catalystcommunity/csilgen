@@ -10,6 +10,8 @@ public class Peer {
     static byte[] roundTrip(String kind, byte[] input) {
         CsilCbor.CborValue value = CsilCbor.decode(input);
         switch (kind) {
+            case "position":
+                return CsilCbor.encode(CsilCbor.encPosition(CsilCbor.decPosition(value)));
             case "holder":
                 return CsilCbor.encode(CsilCbor.encHolder(CsilCbor.decHolder(value)));
             case "contact":

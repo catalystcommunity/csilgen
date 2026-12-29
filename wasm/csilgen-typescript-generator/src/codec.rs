@@ -1051,7 +1051,7 @@ fn expressible(ty: &CsilTypeExpression, ctx: &Ctx, codec_has_decimal: bool) -> b
 /// byte-level `to<T>Cbor`/`from<T>Cbor`. The encoder inserts map entries in
 /// canonical key order (computed at generation time); the decoder reads each
 /// field by its verbatim wire key, defaulting an absent optional to `undefined`.
-fn emit_record_codec(name: &str, group: &CsilGroupExpression, ctx: &Ctx) -> String {
+fn emit_record_codec(name: &str, group: &CsilGroupExpression, ctx: &Ctx, checked: bool) -> String {
     let type_name = common::to_pascal(name);
     let fields = codec_fields(group);
     let mut out = String::new();
@@ -1079,18 +1079,44 @@ fn emit_record_codec(name: &str, group: &CsilGroupExpression, ctx: &Ctx) -> Stri
             out.push_str(&format!("  csilMap.set({wire}, {enc});\n"));
         }
     }
-    out.push_str("  return csilMap;\n}\n\n");
+    if group.compact {
+        let slots = fields
+            .iter()
+            .map(|f| format!("csilMap.get({}) ?? null", ts_string_literal(&f.wire)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!("  return [{slots}];\n}}\n\n"));
+    } else {
+        out.push_str("  return csilMap;\n}\n\n");
+    }
 
     out.push_str(&format!(
         "export function from{type_name}CborValue(value: CborValue): {type_name} {{\n"
     ));
     // A record is a map on the wire; without this check a record of optional
     // fields would accept any value.
-    out.push_str("  asMap(value);\n");
+    if group.compact {
+        out.push_str(&format!("  const slots = asArray(value);\n  if (slots.length !== {}) throw new Error('invalid compact record length');\n  value = new Map<CborValue, CborValue>();\n",fields.len()));
+        for (index, f) in fields.iter().enumerate() {
+            let key = ts_string_literal(&f.wire);
+            let guard = if f.optional {
+                format!("if (slots[{index}] !== null) ")
+            } else {
+                String::new()
+            };
+            out.push_str(&format!("  {guard}value.set({key}, slots[{index}]);\n"));
+        }
+    } else {
+        out.push_str("  asMap(value);\n");
+    }
     if fields.is_empty() {
         out.push_str(&format!("  return {{}} as {type_name};\n}}\n\n"));
     } else {
-        out.push_str("  return {\n");
+        if checked {
+            out.push_str(&format!("  const decoded: {type_name} = {{\n"));
+        } else {
+            out.push_str("  return {\n");
+        }
         // Decode keeps declaration order; only the encode is canonically sorted.
         for field in &fields {
             let wire = ts_string_literal(&field.wire);
@@ -1113,7 +1139,11 @@ fn emit_record_codec(name: &str, group: &CsilGroupExpression, ctx: &Ctx) -> Stri
                 ));
             }
         }
-        out.push_str("  };\n}\n\n");
+        if checked {
+            out.push_str(&format!("  }};\n  const errors = validate{type_name}(decoded);\n  if (errors.length) throw new RangeError(errors.join(', '));\n  return decoded;\n}}\n\n"));
+        } else {
+            out.push_str("  };\n}\n\n");
+        }
     }
 
     out.push_str(&format!(
@@ -1261,6 +1291,18 @@ pub fn generate(input: &WasmGeneratorInput) -> Option<String> {
 
     let default_types_module = ext.specifier(TYPES_STEM);
     let module = string_option(input, "codec_types_module", &default_types_module);
+    let checked: BTreeSet<_> = spec
+        .rules
+        .iter()
+        .filter(|r| {
+            rule_group(&r.rule_type).is_some() && crate::types::validator_for(r, mapping).is_some()
+        })
+        .map(|r| r.name.as_str())
+        .collect();
+    for name in &checked {
+        let ty = common::to_pascal(name);
+        out.push_str(&format!("import {{ validate{ty} }} from \"{module}\";\n"));
+    }
     if spec.uses_builtin("date") {
         out.push_str(&format!("import {{ isCalendarDate }} from \"{module}\";\n"));
     }
@@ -1299,7 +1341,12 @@ pub fn generate(input: &WasmGeneratorInput) -> Option<String> {
 
     for rule in &spec.rules {
         if let Some(group) = rule_group(&rule.rule_type) {
-            out.push_str(&emit_record_codec(&rule.name, group, &ctx));
+            out.push_str(&emit_record_codec(
+                &rule.name,
+                group,
+                &ctx,
+                checked.contains(rule.name.as_str()),
+            ));
         } else if let CsilRuleType::TypeDef(CsilTypeExpression::Choice(choices)) = &rule.rule_type
             && !common::all_literal(choices)
         {

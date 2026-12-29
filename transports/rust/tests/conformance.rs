@@ -195,7 +195,7 @@ fn datagram_vectors() {
                 if let Some(e) = opt_u64(&input["epoch"]) {
                     d = d.with_epoch(e as u8);
                 }
-                let bytes = d.encode();
+                let bytes = d.encode().unwrap();
                 assert_eq!(hex(&bytes), expected_hex, "encode {name}");
                 assert_eq!(CompactDatagram::decode(&bytes).unwrap(), d, "decode {name}");
             }

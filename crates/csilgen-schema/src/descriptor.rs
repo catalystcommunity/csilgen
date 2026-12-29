@@ -123,6 +123,8 @@ pub enum SchemaType {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SchemaGroup {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compact: bool,
     pub entries: Vec<SchemaGroupEntry>,
 }
 
@@ -256,6 +258,7 @@ pub struct SchemaOperation {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SchemaServiceDirection {
+    OneWay,
     Unidirectional,
     Bidirectional,
     Reverse,
@@ -477,6 +480,7 @@ impl From<&TypeExpression> for SchemaType {
 impl From<&GroupExpression> for SchemaGroup {
     fn from(value: &GroupExpression) -> Self {
         Self {
+            compact: value.compact,
             entries: value.entries.iter().map(Into::into).collect(),
         }
     }
@@ -641,6 +645,7 @@ impl From<&ServiceDirection> for SchemaServiceDirection {
     fn from(value: &ServiceDirection) -> Self {
         match value {
             ServiceDirection::Unidirectional => Self::Unidirectional,
+            ServiceDirection::OneWay => Self::OneWay,
             ServiceDirection::Bidirectional => Self::Bidirectional,
             ServiceDirection::Reverse => Self::Reverse,
         }

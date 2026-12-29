@@ -223,6 +223,7 @@ impl Renamer<'_> {
 
     fn group(&self, group: &CsilGroupExpression) -> CsilGroupExpression {
         CsilGroupExpression {
+            compact: group.compact,
             entries: group
                 .entries
                 .iter()

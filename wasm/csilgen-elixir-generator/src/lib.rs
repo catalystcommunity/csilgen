@@ -907,7 +907,10 @@ fn first_channel_example(
             continue;
         };
         for op in &service.operations {
-            if !matches!(op.direction, CsilServiceDirection::Bidirectional) {
+            if !matches!(
+                op.direction,
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+            ) {
                 continue;
             }
             // The router decodes the input; the encoder encodes the success output.
@@ -1787,7 +1790,9 @@ fn codec_fields(group: &CsilGroupExpression) -> Vec<CodecField<'_>> {
             })
         })
         .collect();
-    fields.sort_by(|a, b| a.key_bytes.cmp(&b.key_bytes));
+    if !group.compact {
+        fields.sort_by(|a, b| a.key_bytes.cmp(&b.key_bytes));
+    }
     fields
 }
 
@@ -2486,62 +2491,85 @@ fn emit_struct_codec(content: &mut String, group: &CsilGroupExpression, cx: &Cod
     content.push_str(&format!(
         "  def to_cbor_value(%__MODULE__{{}} = {value_binding}) do\n"
     ));
-    content.push_str("    {:map,\n     Enum.reject(\n");
-    if fields.is_empty() {
-        // Mix collapses an empty list literal onto one line rather than breaking
-        // an empty `[\n]` pair.
-        content.push_str("       [],\n");
-    } else {
-        content.push_str("       [\n");
-        for (i, f) in fields.iter().enumerate() {
-            let access = format!("v.{}", f.atom);
-            let enc = enc_value(f.value_type, &access, cx);
-            let key = Doc::flat(format!("{{:text, \"{}\"}}", f.wire));
-            let entry = if f.optional {
-                // An absent optional is omitted from the map, never present-with-null.
+    if group.compact {
+        let mut slots = Vec::new();
+        let mut keys = Vec::new();
+        for field in &fields {
+            let read = format!("v.{}", field.atom);
+            let value = enc_value(field.value_type, &read, cx);
+            slots.push(if field.optional {
                 Doc::KwCall {
-                    fun: "if".to_string(),
-                    head: Box::new(Doc::flat(format!("is_nil({access})"))),
-                    kwargs: vec![
-                        ("do".to_string(), Doc::flat("nil")),
-                        ("else".to_string(), Doc::Tuple(vec![key, enc])),
-                    ],
+                    fun: "if".into(),
+                    head: Box::new(Doc::flat(format!("is_nil({read})"))),
+                    kwargs: vec![("do".into(), Doc::flat(":null")), ("else".into(), value)],
                 }
             } else {
-                Doc::Tuple(vec![key, enc])
-            };
-            let last = i + 1 == fields.len();
-            content.push_str(&indent(9));
-            content.push_str(&entry.render(9, usize::from(!last)));
-            if !last {
-                content.push(',');
-            }
-            content.push('\n');
+                value
+            });
+            keys.push(format!("{{:text, \"{}\"}}", field.wire));
         }
-        content.push_str("       ],\n");
-    }
-    content.push_str("       &is_nil/1\n     )}\n  end\n");
+        let len = slots.len();
+        let array = Doc::Tuple(vec![Doc::flat(":array"), Doc::List(slots)]);
+        content.push_str(&format!("    {}\n  end\n\n  def from_cbor_value({{:array, slots}}) when length(slots) == {len} do\n    csil_fields = Map.new(Enum.zip([{}], slots))\n",array.render(4,0),keys.join(", ")));
+        emit_from_cbor_fields(content, &fields, cx, true);
+        content.push_str("    }\n  end\n");
+    } else {
+        content.push_str("    {:map,\n     Enum.reject(\n");
+        if fields.is_empty() {
+            // Mix collapses an empty list literal onto one line rather than breaking
+            // an empty `[\n]` pair.
+            content.push_str("       [],\n");
+        } else {
+            content.push_str("       [\n");
+            for (i, f) in fields.iter().enumerate() {
+                let access = format!("v.{}", f.atom);
+                let enc = enc_value(f.value_type, &access, cx);
+                let key = Doc::flat(format!("{{:text, \"{}\"}}", f.wire));
+                let entry = if f.optional {
+                    // An absent optional is omitted from the map, never present-with-null.
+                    Doc::KwCall {
+                        fun: "if".to_string(),
+                        head: Box::new(Doc::flat(format!("is_nil({access})"))),
+                        kwargs: vec![
+                            ("do".to_string(), Doc::flat("nil")),
+                            ("else".to_string(), Doc::Tuple(vec![key, enc])),
+                        ],
+                    }
+                } else {
+                    Doc::Tuple(vec![key, enc])
+                };
+                let last = i + 1 == fields.len();
+                content.push_str(&indent(9));
+                content.push_str(&entry.render(9, usize::from(!last)));
+                if !last {
+                    content.push(',');
+                }
+                content.push('\n');
+            }
+            content.push_str("       ],\n");
+        }
+        content.push_str("       &is_nil/1\n     )}\n  end\n");
 
-    content.push_str("\n  @doc \"Reconstructs this struct from a decoded CBOR value tree.\"\n");
-    content.push_str("  @spec from_cbor_value(term()) :: t()\n");
-    // A fieldless record never reads the decoded pairs, so bind them underscored.
-    // A record takes its fields in any order, so a map that is not in canonical
-    // order is still a record; the decoder has already refused a repeated key.
-    content.push_str(
+        content.push_str("\n  @doc \"Reconstructs this struct from a decoded CBOR value tree.\"\n");
+        content.push_str("  @spec from_cbor_value(term()) :: t()\n");
+        // A fieldless record never reads the decoded pairs, so bind them underscored.
+        // A record takes its fields in any order, so a map that is not in canonical
+        // order is still a record; the decoder has already refused a repeated key.
+        content.push_str(
         "  def from_cbor_value({:unordered_map, csil_kvs}), do: from_cbor_value({:map, csil_kvs})\n\n",
     );
-    if fields.is_empty() {
-        content.push_str("  def from_cbor_value({:map, _csil_kvs}) do\n");
-        content.push_str("    %__MODULE__{}\n  end\n");
-    } else {
-        content.push_str("  def from_cbor_value({:map, csil_kvs}) do\n");
-        // The struct literal below always spans multiple lines, and mix separates a
-        // multi-line block expression from its neighbor with one blank line.
-        content.push_str("    csil_fields = Map.new(csil_kvs)\n");
-        emit_from_cbor_fields(content, &fields, cx);
-        content.push_str("    }\n  end\n");
+        if fields.is_empty() {
+            content.push_str("  def from_cbor_value({:map, _csil_kvs}) do\n");
+            content.push_str("    %__MODULE__{}\n  end\n");
+        } else {
+            content.push_str("  def from_cbor_value({:map, csil_kvs}) do\n");
+            // The struct literal below always spans multiple lines, and mix separates a
+            // multi-line block expression from its neighbor with one blank line.
+            content.push_str("    csil_fields = Map.new(csil_kvs)\n");
+            emit_from_cbor_fields(content, &fields, cx, false);
+            content.push_str("    }\n  end\n");
+        }
     }
-
     content.push_str("\n  @doc \"Encodes this struct to canonical CBOR bytes.\"\n");
     content.push_str("  @spec to_cbor(t()) :: binary()\n");
     content.push_str(&format!(
@@ -2559,7 +2587,12 @@ fn emit_struct_codec(content: &mut String, group: &CsilGroupExpression, cx: &Cod
 /// field decodes inside a `case` whose present-arm binds the decoded value; when that
 /// field's type has no real decoder (a non-record reference falls back to a `raise`),
 /// the bound value is never read, so the binding is underscored to stay warning-clean.
-fn emit_from_cbor_fields(content: &mut String, fields: &[CodecField<'_>], cx: &Codec) {
+fn emit_from_cbor_fields(
+    content: &mut String,
+    fields: &[CodecField<'_>],
+    cx: &Codec,
+    compact: bool,
+) {
     let field_doc = |f: &CodecField<'_>, fetched: &str| {
         if f.optional {
             let dec = dec_value(f.value_type, "csil_v", cx);
@@ -2571,7 +2604,10 @@ fn emit_from_cbor_fields(content: &mut String, fields: &[CodecField<'_>], cx: &C
             Doc::Case {
                 subject: fetched.to_string(),
                 clauses: vec![
-                    ("nil".to_string(), Doc::flat("nil")),
+                    (
+                        if compact { ":null" } else { "nil" }.to_string(),
+                        Doc::flat("nil"),
+                    ),
                     (bind.to_string(), dec),
                 ],
             }
@@ -3297,7 +3333,9 @@ fn emit_server_module(
         .filter(|op| {
             matches!(
                 op.direction,
-                CsilServiceDirection::Unidirectional | CsilServiceDirection::Bidirectional
+                CsilServiceDirection::Unidirectional
+                    | CsilServiceDirection::Bidirectional
+                    | CsilServiceDirection::OneWay
             )
         })
         .collect();
@@ -3322,7 +3360,7 @@ fn emit_server_module(
                 content.push_str(&attr_spec(2, "@callback", &func, &args, &ret));
                 content.push('\n');
             }
-            CsilServiceDirection::Bidirectional => {
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay => {
                 let args = if is_null_input(&op.input_type) {
                     vec![ctx]
                 } else {
@@ -3369,7 +3407,12 @@ fn emit_channel_router(
     let bidi: Vec<&CsilServiceOperation> = service
         .operations
         .iter()
-        .filter(|op| matches!(op.direction, CsilServiceDirection::Bidirectional))
+        .filter(|op| {
+            matches!(
+                op.direction,
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+            )
+        })
         .collect();
     let fn_name = if compact { "route_compact" } else { "route" };
     let key_param = if compact { "op" } else { "method" };

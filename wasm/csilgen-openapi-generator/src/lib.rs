@@ -211,6 +211,7 @@ impl OpenApiGenerator {
         // placeholder rather than a faithful spec.
         let (method, csil_direction) = match operation.direction {
             CsilServiceDirection::Unidirectional => ("post", None),
+            CsilServiceDirection::OneWay => ("post", Some("one-way")),
             CsilServiceDirection::Bidirectional => ("post", Some("bidirectional")),
             CsilServiceDirection::Reverse => ("get", Some("reverse")),
         };
@@ -226,7 +227,7 @@ impl OpenApiGenerator {
                      so consumers can detect it.",
                     op = operation.name,
                     arrow = match operation.direction {
-                        CsilServiceDirection::Bidirectional => "<->",
+                        CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay => "<->",
                         CsilServiceDirection::Reverse => "<-",
                         CsilServiceDirection::Unidirectional => unreachable!(),
                     },
@@ -1088,6 +1089,7 @@ mod tests {
         let spec = spec_from_rules(vec![CsilRule {
             name: "User".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("name".to_string())),
@@ -1135,6 +1137,7 @@ mod tests {
             CsilRule {
                 name: "User".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("name".to_string())),
                         value_type: CsilTypeExpression::Builtin("text".to_string()),
@@ -1202,6 +1205,7 @@ mod tests {
         let spec = spec_from_rules(vec![CsilRule {
             name: "User".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("name".to_string())),
@@ -1368,6 +1372,7 @@ mod tests {
         };
         let record = |names: &[&str]| {
             CsilTypeExpression::Group(CsilGroupExpression {
+                compact: false,
                 entries: names.iter().map(|name| field(name)).collect(),
             })
         };
@@ -1393,6 +1398,7 @@ mod tests {
         let spec = spec_from_rules(vec![CsilRule {
             name: "user".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("balance".to_string())),
@@ -1904,6 +1910,7 @@ mod tests {
         let spec = spec_from_rules(vec![CsilRule {
             name: "ComplexType".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![CsilGroupEntry {
                     key: Some(CsilGroupKey::Bare("nested".to_string())),
                     value_type: CsilTypeExpression::Array {
@@ -2048,7 +2055,10 @@ mod tests {
                 doc_comments: Vec::new(),
             })
             .collect();
-        CsilTypeExpression::Tuple(CsilGroupExpression { entries })
+        CsilTypeExpression::Tuple(CsilGroupExpression {
+            compact: false,
+            entries,
+        })
     }
 
     #[test]
@@ -2122,6 +2132,7 @@ mod tests {
         let spec = spec_from_rules(vec![CsilRule {
             name: "Form".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![CsilGroupEntry {
                     key: Some(CsilGroupKey::Bare("field".to_string())),
                     value_type: CsilTypeExpression::Builtin("text".to_string()),

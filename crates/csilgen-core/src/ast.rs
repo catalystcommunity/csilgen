@@ -512,6 +512,8 @@ pub enum Occurrence {
 /// CSIL group expressions
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupExpression {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compact: bool,
     pub entries: Vec<GroupEntry>,
 }
 
@@ -624,6 +626,8 @@ fn wire_id_of(metadata: &[FieldMetadata]) -> Option<u64> {
 pub enum ServiceDirection {
     /// Unidirectional operation (input -> output)
     Unidirectional,
+    /// Client sends a message without a reply.
+    OneWay,
     /// Bidirectional operation (input <-> output)
     Bidirectional,
     /// Reverse operation (input <- output, rarely used)

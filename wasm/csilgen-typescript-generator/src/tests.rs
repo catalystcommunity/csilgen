@@ -72,7 +72,10 @@ fn pos() -> CsilPosition {
 fn group_rule(name: &str, entries: Vec<CsilGroupEntry>, docs: Vec<String>) -> CsilRule {
     CsilRule {
         name: name.to_string(),
-        rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+        rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
+            entries,
+        }),
         position: pos(),
         doc_comments: docs,
     }
@@ -818,6 +821,7 @@ fn record_typedef(name: &str, entries: Vec<CsilGroupEntry>) -> CsilRule {
     CsilRule {
         name: name.to_string(),
         rule_type: CsilRuleType::TypeDef(CsilTypeExpression::Group(CsilGroupExpression {
+            compact: false,
             entries,
         })),
         position: pos(),
@@ -2152,6 +2156,7 @@ fn alias_rule(name: &str, ty: CsilTypeExpression) -> CsilRule {
 fn tuple_maps_to_positional_and_labeled_ts_tuple() {
     // `[text, int, bool]` is positional; an optional trailing slot becomes `?`.
     let positional = CsilTypeExpression::Tuple(CsilGroupExpression {
+        compact: false,
         entries: vec![
             tuple_entry(None, builtin("text"), false),
             tuple_entry(None, builtin("int"), false),
@@ -2160,6 +2165,7 @@ fn tuple_maps_to_positional_and_labeled_ts_tuple() {
     });
     // `[tag: text, value: any]` is fully keyed, so it is a labeled tuple.
     let labeled = CsilTypeExpression::Tuple(CsilGroupExpression {
+        compact: false,
         entries: vec![
             tuple_entry(bare("tag"), builtin("text"), false),
             tuple_entry(bare("value"), builtin("any"), false),
@@ -2242,6 +2248,7 @@ fn labeled_tuple_optional_before_required_stays_valid_ts() {
     // `[note?: text, id: int]`: an optional element precedes a required one. A `?`
     // suffix here is TS1257; the optional slot must instead admit `undefined`.
     let tuple = CsilTypeExpression::Tuple(CsilGroupExpression {
+        compact: false,
         entries: vec![
             tuple_entry(bare("note"), builtin("text"), true),
             tuple_entry(bare("id"), builtin("int"), false),
@@ -2269,6 +2276,7 @@ fn labeled_tuple_optional_before_required_stays_valid_ts() {
 fn positional_tuple_optional_before_required_stays_valid_ts() {
     // The positional twin of the above: `[text?, int]` → `[string | undefined, number]`.
     let tuple = CsilTypeExpression::Tuple(CsilGroupExpression {
+        compact: false,
         entries: vec![
             tuple_entry(None, builtin("text"), true),
             tuple_entry(None, builtin("int"), false),
@@ -2655,7 +2663,10 @@ fn wire_id_channel_spec() -> CsilSpecSerialized {
     if let CsilRuleType::ServiceDef(service) = &mut spec.rules.last_mut().unwrap().rule_type {
         service.wire_id = Some(1);
         for op in &mut service.operations {
-            if matches!(op.direction, CsilServiceDirection::Bidirectional) {
+            if matches!(
+                op.direction,
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+            ) {
                 op.wire_id = Some(5);
             }
         }
@@ -4371,6 +4382,7 @@ fn map_of(value: CsilTypeExpression) -> CsilTypeExpression {
 
 fn tuple_of(elements: Vec<CsilTypeExpression>) -> CsilTypeExpression {
     CsilTypeExpression::Tuple(CsilGroupExpression {
+        compact: false,
         entries: elements
             .into_iter()
             .map(|t| CsilGroupEntry {
@@ -4385,7 +4397,10 @@ fn tuple_of(elements: Vec<CsilTypeExpression>) -> CsilTypeExpression {
 }
 
 fn inline_group_ty(entries: Vec<CsilGroupEntry>) -> CsilTypeExpression {
-    CsilTypeExpression::Group(CsilGroupExpression { entries })
+    CsilTypeExpression::Group(CsilGroupExpression {
+        compact: false,
+        entries,
+    })
 }
 
 /// A trailing `.default` on the last choice arm, exactly as the parser attaches
@@ -5613,6 +5628,7 @@ fn hoisted_name_that_clashes_is_renamed() {
             vec![field(
                 "context",
                 CsilTypeExpression::Group(CsilGroupExpression {
+                    compact: false,
                     entries: vec![field("a", builtin("int"), false)],
                 }),
                 false,
@@ -5690,7 +5706,12 @@ console.log(JSON.stringify(fromHolderCbor(bytes("a2666c6162656c73a10a6174" + "66
 /// arm that fits: all required fields present and every field of the right type.
 #[test]
 fn record_union_encoder_takes_the_first_arm_that_fits() {
-    let record = |entries| CsilTypeExpression::Group(CsilGroupExpression { entries });
+    let record = |entries| {
+        CsilTypeExpression::Group(CsilGroupExpression {
+            compact: false,
+            entries,
+        })
+    };
     let spec = spec_of(vec![
         typedef(
             "Contact",
@@ -5744,6 +5765,7 @@ fn inline_record_op_boundary_gets_a_named_record() {
             vec![CsilServiceOperation {
                 name: "get-profile".to_string(),
                 input_type: CsilTypeExpression::Group(CsilGroupExpression {
+                    compact: false,
                     entries: vec![field("user_id", builtin("int"), false)],
                 }),
                 output_type: reference("Profile"),

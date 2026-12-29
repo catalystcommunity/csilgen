@@ -11,6 +11,7 @@ from typing import Optional
 
 from .conventions import (
     VERSION,
+    FrameTooLargeError,
     MalformedError,
     UnsupportedVersionError,
     check_version,
@@ -37,8 +38,11 @@ class Datagram:
     # Opaque CBOR(message type) bytes.
     payload: bytes = b""
 
-    def encode(self) -> bytes:
-        return encode_value([VERSION, self.op_ord, self.seq, tag24(self.payload)])
+    def encode(self, maximum: int = MAX_DATAGRAM_DEFAULT) -> bytes:
+        out = encode_value([VERSION, self.op_ord, self.seq, tag24(self.payload)])
+        if len(out) > maximum:
+            raise FrameTooLargeError(len(out), maximum)
+        return bytes(out)
 
     @classmethod
     def decode(cls, data: bytes) -> "Datagram":
@@ -79,7 +83,7 @@ class CompactDatagram:
         self.epoch = epoch
         return self
 
-    def encode(self) -> bytes:
+    def encode(self, maximum: int = MAX_DATAGRAM_DEFAULT) -> bytes:
         flags = _FLAG_EPOCH if self.epoch is not None else 0
         out = bytearray()
         out.append((_COMPACT_VER << 4) | (flags & 0x0F))
@@ -88,6 +92,8 @@ class CompactDatagram:
         if self.epoch is not None:
             out.append(self.epoch & 0xFF)
         out.extend(self.body)
+        if len(out) > maximum:
+            raise FrameTooLargeError(len(out), maximum)
         return bytes(out)
 
     @classmethod

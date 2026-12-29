@@ -637,6 +637,9 @@ service ExampleService {
     ;; streaming/subscription primitive, just two message types flowing.
     subscribe: Topic <-> Update,
 
+    ;; The client sends an event. The server sends no reply.
+    publish: Topic ->,
+
     ;; Reverse: server pushes `Acknowledgment` to the client over an already-
     ;; open connection. Rarely used; only meaningful over a persistent channel.
     notify: Event <- Acknowledgment
@@ -649,9 +652,15 @@ CSIL generators only emit **shapes and routing** — never the wire. The impleme
 
 | Direction | Server side | Client side |
 |---|---|---|
-| `->` | Handler returning `Output` | Method calling the transport |
+| `Input -> Output` | RPC handler that returns `Output` | RPC method |
+| `Input ->` | Channel handler that receives `Input` | Send an event without a reply |
 | `<->` | Inbound handler for `Input` + outbound encoder for `Output` | Inbound handler for `Output` + outbound encoder for `Input` |
 | `<-` | Outbound encoder for `Output` only | Inbound handler for `Output` only |
+
+Use `input: InputFrame ->` to send a message from the client to the server.
+End the operation with a comma or the closing brace of the service.
+The form `input: InputFrame -> nil` defines an RPC with a null reply.
+Use the RPC dispatcher for that operation.
 
 A *router* function decodes inbound bytes for the channel and dispatches to the right handler. *Encoders* return `(op, bytes)` for the implementer to put on the wire — `op` is the CSIL operation name exactly as written (kebab-case), never a case-transformed or method-cased derivative. Generators never open, frame, or close the connection.
 

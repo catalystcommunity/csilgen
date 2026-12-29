@@ -53,7 +53,6 @@ import {
   toScalarsCbor,
   toServiceErrorCbor,
   toTickCbor,
-  validateConstrained,
 } from "./gen/dist/index.js";
 
 // Wire names are the verbatim CSIL names (cbor-wire-contract.md "RPC call naming"):
@@ -273,12 +272,12 @@ function rpcDispatch(req: RpcRequest): HandlerOutcome {
       case "echo-opt-bytes":
         return okReply("OptBytes", toOptBytesCbor(fromOptBytesCbor(req.payload)));
       case "validate-constrained": {
-        const v = fromConstrainedCbor(req.payload);
-        const errs = validateConstrained(v);
-        if (errs.length > 0) {
-          return okReply("ServiceError", toServiceErrorCbor({ code: 422, message: errs.join("; ") }));
+        try {
+          return okReply("Constrained", toConstrainedCbor(fromConstrainedCbor(req.payload)));
+        } catch (e) {
+          if (!(e instanceof RangeError)) throw e;
+          return okReply("ServiceError", toServiceErrorCbor({ code: 422, message: e.message }));
         }
-        return okReply("Constrained", toConstrainedCbor(v));
       }
       default:
         return failOutcome(Status.UnknownServiceOrOp, `unknown op ${req.op}`);

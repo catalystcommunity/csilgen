@@ -169,13 +169,15 @@ private fun rpcDispatch(req: RpcRequest): HandlerOutcome = when (req.op) {
         Reply("EchoNestedResult", EchoNestedResult(ok = true, echo = it).toCbor())
     }
     "echo-opt-bytes" -> reqReply(req.payload, { optBytesFromCbor(it) }) { Reply("OptBytes", it.toCbor()) }
-    "validate-constrained" -> reqReply(req.payload, { constrainedFromCbor(it) }) { input ->
+    "validate-constrained" -> {
         try {
-            input.validate()
+            val input = constrainedFromCbor(req.payload)
             Reply("Constrained", input.toCbor())
         } catch (e: IllegalArgumentException) {
             // The typed error arm rides as a status-0 `ServiceError` variant.
             Reply("ServiceError", ServiceError(code = 422, message = e.message ?: "invalid").toCbor())
+        } catch (e: Exception) {
+            TransportOutcome(Status.MALFORMED_ENVELOPE, e.message ?: "malformed payload")
         }
     }
     else -> TransportOutcome(Status.UNKNOWN_SERVICE_OR_OP, "unknown op ${req.op}")

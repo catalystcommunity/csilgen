@@ -153,8 +153,6 @@ impl Parser {
         // Capture docs that precede the rule before inner skips accumulate more
         let mut doc_comments = self.take_pending_docs();
 
-        // Leading `@`-annotations (e.g. `@wire-id(1)`) before a rule attach to a
-        // service definition; they are not meaningful on other rule kinds.
         let leading_metadata = self.parse_metadata_annotations()?;
 
         // A `;;;` doc comment placed *between* the annotation(s) and the rule
@@ -165,6 +163,15 @@ impl Parser {
 
         // Check for service definitions first
         if self.check(&TokenType::Service) {
+            if leading_metadata
+                .iter()
+                .any(|m| matches!(m,FieldMetadata::Custom{name,..} if name=="compact"))
+            {
+                return Err(ParseError::MetadataError {
+                    message: "@compact requires a record".into(),
+                    token: self.peek().clone(),
+                });
+            }
             let mut rule = self.parse_service_rule()?;
             rule.doc_comments = doc_comments;
             if let RuleType::ServiceDef(def) = &mut rule.rule_type {
@@ -173,7 +180,8 @@ impl Parser {
             return Ok(rule);
         }
 
-        if !leading_metadata.is_empty() {
+        let compact = matches!(leading_metadata.as_slice(), [FieldMetadata::Custom { name, parameters }] if name == "compact" && parameters.is_empty());
+        if !compact && !leading_metadata.is_empty() {
             return Err(ParseError::MetadataError {
                 message: "annotations here are only supported on service definitions and their operations".to_string(),
                 token: self.peek().clone(),
@@ -195,12 +203,27 @@ impl Parser {
 
         self.skip_whitespace_and_comments();
 
+        if compact && !self.check(&TokenType::Assign) {
+            return Err(ParseError::MetadataError {
+                message: "@compact requires a record definition".into(),
+                token: identifier_token,
+            });
+        }
         let rule_type = match self.peek().token_type {
             TokenType::Assign => {
                 self.advance(); // consume =
                 self.skip_whitespace_and_comments();
 
-                let type_expr = self.parse_type_expression()?;
+                let mut type_expr = self.parse_type_expression()?;
+                if compact {
+                    let TypeExpression::Group(group) = &mut type_expr else {
+                        return Err(ParseError::MetadataError {
+                            message: "@compact requires a record".into(),
+                            token: identifier_token,
+                        });
+                    };
+                    group.compact = true;
+                }
                 RuleType::TypeDef(type_expr)
             }
             TokenType::TypeChoice => {
@@ -472,7 +495,10 @@ impl Parser {
                 if self.check_for_group_key() {
                     let entries = self.parse_group_entries(&TokenType::RightParen, ")")?;
                     self.consume_token(&TokenType::RightParen)?;
-                    return Ok(TypeExpression::Group(GroupExpression { entries }));
+                    return Ok(TypeExpression::Group(GroupExpression {
+                        compact: false,
+                        entries,
+                    }));
                 }
                 let expr = self.parse_type_expression()?;
                 self.skip_whitespace_and_comments();
@@ -534,7 +560,10 @@ impl Parser {
                 occurrence: member.occurrence,
             })
         } else {
-            Ok(TypeExpression::Tuple(GroupExpression { entries: members }))
+            Ok(TypeExpression::Tuple(GroupExpression {
+                compact: false,
+                entries: members,
+            }))
         }
     }
 
@@ -608,7 +637,10 @@ impl Parser {
         self.consume_token(&TokenType::LeftBrace)?;
         let entries = self.parse_group_entries(&TokenType::RightBrace, "}")?;
         self.consume_token(&TokenType::RightBrace)?;
-        Ok(GroupExpression { entries })
+        Ok(GroupExpression {
+            compact: false,
+            entries,
+        })
     }
 
     /// Parse comma-separated group entries up to (but not consuming) `close`.
@@ -1335,9 +1367,9 @@ impl Parser {
             _ => None,
         };
 
-        let (input_type, direction) = if let Some(dir) = leading_direction {
+        let (input_type, direction) = if let Some(ref dir) = leading_direction {
             self.advance(); // consume the leading arrow
-            (TypeExpression::Builtin("null".to_string()), dir)
+            (TypeExpression::Builtin("null".to_string()), dir.clone())
         } else {
             let input_type = self.parse_type_expression()?;
             self.skip_whitespace_and_comments();
@@ -1376,7 +1408,19 @@ impl Parser {
         };
 
         self.skip_whitespace_and_comments();
-        let output_type = self.parse_type_expression()?;
+        let (direction, output_type) = if leading_direction.is_none()
+            && direction == ServiceDirection::Unidirectional
+            && matches!(
+                self.peek().token_type,
+                TokenType::Comma | TokenType::RightBrace
+            ) {
+            (
+                ServiceDirection::OneWay,
+                TypeExpression::Builtin("null".into()),
+            )
+        } else {
+            (direction, self.parse_type_expression()?)
+        };
 
         Ok(ServiceOperation {
             name,

@@ -55,7 +55,10 @@ fn entry(key: &str, value_type: CsilTypeExpression, optional: bool) -> CsilGroup
 fn record_rule(name: &str, entries: Vec<CsilGroupEntry>) -> CsilRule {
     CsilRule {
         name: name.to_string(),
-        rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+        rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
+            entries,
+        }),
         position: pos(),
         doc_comments: Vec::new(),
     }
@@ -2869,6 +2872,7 @@ fn torture_rules() -> Vec<CsilRule> {
     let coord_choice =
         CsilTypeExpression::Choice(vec![builtin("text"), text_lit("lat"), text_lit("lon")]);
     let coord = CsilTypeExpression::Tuple(CsilGroupExpression {
+        compact: false,
         entries: vec![
             CsilGroupEntry {
                 key: None,

@@ -591,7 +591,10 @@ fn first_channel_go_example(
             continue;
         };
         for op in &service.operations {
-            if !matches!(op.direction, CsilServiceDirection::Bidirectional) {
+            if !matches!(
+                op.direction,
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+            ) {
                 continue;
             }
             let success = go_success_type(op.success_output());
@@ -2073,6 +2076,7 @@ impl HoistRewrite {
 
     fn group(&self, group: &CsilGroupExpression) -> CsilGroupExpression {
         CsilGroupExpression {
+            compact: group.compact,
             entries: group
                 .entries
                 .iter()
@@ -3134,7 +3138,9 @@ fn emit_record_codec(
         })
         .collect();
     let mut canonical: Vec<&(String, String, &CsilGroupEntry)> = named.iter().collect();
-    canonical.sort_by_key(|f| cbor_text_key_bytes(&f.1));
+    if !group.compact {
+        canonical.sort_by_key(|f| cbor_text_key_bytes(&f.1));
+    }
 
     let i = &config.indent_style;
     let mut out = String::new();
@@ -3179,7 +3185,23 @@ fn emit_record_codec(
     }
     out.push_str(&go_enc_latch_decl(&body, i));
     out.push_str(&body);
-    let result = if go_uses_enc_latch(&body) {
+    if group.compact {
+        out.push_str(&format!(
+            "{i}csilSlots := make(cborArray, {})\n",
+            named.len()
+        ));
+        for (index, (_, wire, _)) in named.iter().enumerate() {
+            let key = go_string_lit(wire);
+            out.push_str(&format!("{i}if v, ok := cborMapGet(csilEntries, {key}); ok {{\n{i}{i}csilSlots[{index}] = v\n{i}}} else {{\n{i}{i}csilSlots[{index}] = cborNull{{}}\n{i}}}\n"));
+        }
+    }
+    let result = if group.compact {
+        if go_uses_enc_latch(&body) {
+            "csilE.result(csilSlots)"
+        } else {
+            "csilSlots, nil"
+        }
+    } else if go_uses_enc_latch(&body) {
         "csilE.result(csilEntries)"
     } else {
         "csilEntries, nil"
@@ -3193,6 +3215,22 @@ fn emit_record_codec(
         "func csilDec{name}(csilRoot cborValue) ({name}, error) {{\n"
     ));
     out.push_str(&format!("{i}var csilOut {name}\n"));
+    if group.compact {
+        out.push_str(&format!("{i}slots, ok := csilRoot.(cborArray)\n{i}if !ok || len(slots) != {} {{\n{i}{i}return csilOut, fmt.Errorf(\"invalid compact record\")\n{i}}}\n{i}fields := cborMap{{}}\n",named.len()));
+        for (index, (_, wire, entry)) in named.iter().enumerate() {
+            let key = go_string_lit(wire);
+            let add =
+                format!("fields = append(fields, cborEntry{{cborText({key}), slots[{index}]}})");
+            if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
+                out.push_str(&format!(
+                    "{i}if _, absent := slots[{index}].(cborNull); !absent {{\n{i}{i}{add}\n{i}}}\n"
+                ));
+            } else {
+                out.push_str(&format!("{i}{add}\n"));
+            }
+        }
+        out.push_str(&format!("{i}csilRoot = fields\n"));
+    }
     for (member, wire, entry) in &named {
         let wire_lit = go_string_lit(wire);
         // `go_dec_func` returns a decoder whose result is the field's exact Go type
@@ -3224,6 +3262,11 @@ fn emit_record_codec(
                  {i}{i}csilOut.{member} = csilVal\n{i}}}\n"
             ));
         }
+    }
+    if config.generate_validation && group.entries.iter().any(entry_has_check) {
+        out.push_str(&format!(
+            "{i}if err := csilOut.Validate(); err != nil {{\n{i}{i}return csilOut, fmt.Errorf(\"csil validation: %w\", err)\n{i}}}\n"
+        ));
     }
     out.push_str(&format!("{i}return csilOut, nil\n}}\n\n"));
 
@@ -4154,7 +4197,7 @@ func cborReadArg(b []byte, pos *int, low byte) (uint64, error) {
 // it reads them. The declared length is checked against the remaining input, but one
 // input byte can become a much larger value, so reserving the full declared length
 // lets a small frame reserve a large multiple of its size at every nesting level.
-const csilCborPreallocLimit = 1024
+const csilCborPreallocLimit = 1
 
 // cborHalfToFloat64 widens an IEEE 754 half-precision value (RFC 8949 Appendix D)
 // exactly to binary64.
@@ -5308,7 +5351,7 @@ fn emit_service_interface(
                     config.indent_style
                 ));
             }
-            CsilServiceDirection::Bidirectional => {
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay => {
                 // Fire-and-forget inbound: the implementer's plumbing pulls a
                 // frame off the wire, hands it to Route<Service>Channel, which
                 // decodes and dispatches here.
@@ -5375,7 +5418,10 @@ fn emit_channel_router(
     ));
     content.push_str(&format!("{}switch method {{\n", config.indent_style));
     for operation in &service.operations {
-        if !matches!(operation.direction, CsilServiceDirection::Bidirectional) {
+        if !matches!(
+            operation.direction,
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+        ) {
             continue;
         }
         let method_name = go_method_name(&operation.name);
@@ -5444,7 +5490,10 @@ fn emit_channel_router_compact(
     ));
     content.push_str(&format!("{}switch op {{\n", config.indent_style));
     for operation in &service.operations {
-        if !matches!(operation.direction, CsilServiceDirection::Bidirectional) {
+        if !matches!(
+            operation.direction,
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+        ) {
             continue;
         }
         // The all-or-nothing wire-id rule (enforced by the validator) means a
@@ -7798,7 +7847,10 @@ mod tests {
         let text = || CsilTypeExpression::Builtin("text".to_string());
         let group_rule = |name: &str, entries: Vec<CsilGroupEntry>| CsilRule {
             name: name.to_string(),
-            rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+            rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
+                entries,
+            }),
             position: CsilPosition {
                 line: 1,
                 column: 1,
@@ -8082,6 +8134,7 @@ mod tests {
                 rules: vec![CsilRule {
                     name: type_name.to_string(),
                     rule_type: CsilRuleType::GroupDef(csilgen_common::CsilGroupExpression {
+                        compact: false,
                         entries,
                     }),
                     position: CsilPosition {
@@ -8443,6 +8496,7 @@ mod tests {
                     CsilRule {
                         name: "Order".to_string(),
                         rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                            compact: false,
                             entries: vec![bare_entry(
                                 "status",
                                 CsilTypeExpression::Reference("OrderStatus".to_string()),
@@ -8528,6 +8582,7 @@ mod tests {
                     CsilRule {
                         name: "Holder".to_string(),
                         rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                            compact: false,
                             entries: vec![bare_entry(
                                 "value",
                                 CsilTypeExpression::Reference(choice_name.to_string()),
@@ -8741,6 +8796,7 @@ mod tests {
         let record = CsilRule {
             name: "LineItem".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     bare_entry(
                         "unit_price",
@@ -9340,6 +9396,7 @@ mod tests {
         // A record authored as a `TypeDef` wrapping a `Group` must apply defaults just
         // like a `GroupDef`; the constructor path handles both rule shapes.
         let group = csilgen_common::CsilGroupExpression {
+            compact: false,
             entries: vec![constrained_entry(
                 "retries",
                 "int",
@@ -9468,6 +9525,7 @@ mod tests {
         // `[text, ?int, bool]` has no keys, so entries become Field0/Field1/Field2;
         // the optional entry keeps its pointer mapping inside the struct.
         let tuple = CsilTypeExpression::Tuple(csilgen_common::CsilGroupExpression {
+            compact: false,
             entries: vec![
                 tuple_entry(None, CsilTypeExpression::Builtin("text".to_string()), None),
                 tuple_entry(
@@ -9488,6 +9546,7 @@ mod tests {
     fn keyed_tuple_uses_keys_for_field_names() {
         // `[tag: text, value: any]` names fields after its keys.
         let tuple = CsilTypeExpression::Tuple(csilgen_common::CsilGroupExpression {
+            compact: false,
             entries: vec![
                 tuple_entry(
                     Some("tag"),
@@ -9517,6 +9576,7 @@ mod tests {
                     name: "MixedArray".to_string(),
                     rule_type: CsilRuleType::TypeDef(CsilTypeExpression::Tuple(
                         csilgen_common::CsilGroupExpression {
+                            compact: false,
                             entries: vec![
                                 tuple_entry(
                                     None,
@@ -9572,6 +9632,7 @@ mod tests {
         // A tuple entry typed `timestamp` must count toward the `time` import the
         // same way an array or group entry would.
         let tuple = CsilTypeExpression::Tuple(csilgen_common::CsilGroupExpression {
+            compact: false,
             entries: vec![tuple_entry(
                 Some("at"),
                 CsilTypeExpression::Builtin("timestamp".to_string()),
@@ -9725,6 +9786,7 @@ mod tests {
         input.csil_spec.rules.push(CsilRule {
             name: "Pong".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare_entry(
                     "ok",
                     CsilTypeExpression::Builtin("bool".to_string()),
@@ -9990,6 +10052,7 @@ mod tests {
         input.csil_spec.rules = vec![CsilRule {
             name: "Stamp".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare_entry(
                     "at",
                     CsilTypeExpression::Builtin("timestamp".to_string()),
@@ -10052,6 +10115,7 @@ mod tests {
         input.csil_spec.rules = vec![CsilRule {
             name: "Moment".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare_entry(
                     "at",
                     CsilTypeExpression::Builtin("cddl_time".to_string()),
@@ -10114,6 +10178,7 @@ mod tests {
         let rule = |name: &str, ty: &str| CsilRule {
             name: name.to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare_entry(
                     "at",
                     CsilTypeExpression::Builtin(ty.to_string()),
@@ -10130,6 +10195,7 @@ mod tests {
         input.csil_spec.service_count = 0;
         let mut log = rule("Log", "timestamp");
         log.rule_type = CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
             entries: vec![bare_entry(
                 "at",
                 CsilTypeExpression::Array {
@@ -10140,6 +10206,7 @@ mod tests {
         });
         let mut node = rule("Node", "int");
         node.rule_type = CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
             entries: vec![optional_entry(
                 "next",
                 CsilTypeExpression::Reference("Node".to_string()),
@@ -10266,6 +10333,7 @@ func main() {
         let record = |name: &str, field: &str, ty: &str| CsilRule {
             name: name.to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare_entry(
                     field,
                     CsilTypeExpression::Builtin(ty.to_string()),
@@ -10716,6 +10784,7 @@ func main() {
         let torture = CsilRule {
             name: "Torture".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     bare_entry(
                         "mixed_choice",
@@ -11032,14 +11101,17 @@ func main() {
         let text = || CsilTypeExpression::Builtin("text".to_string());
         let int = || CsilTypeExpression::Builtin("int".to_string());
         let detail_group = CsilTypeExpression::Group(CsilGroupExpression {
+            compact: false,
             entries: vec![bare_entry("created", int()), bare_entry("version", text())],
         });
         let tag_group = CsilTypeExpression::Group(CsilGroupExpression {
+            compact: false,
             entries: vec![bare_entry("key", text()), bare_entry("count", int())],
         });
         let widget = CsilRule {
             name: "Widget".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     bare_entry("name", text()),
                     bare_entry("detail", detail_group),
@@ -11260,6 +11332,7 @@ func main() {
         let user_data = CsilRule {
             name: "UserData".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare_entry("value", text())],
             }),
             position: pos(),
@@ -11270,9 +11343,11 @@ func main() {
         let user = CsilRule {
             name: "User".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare_entry(
                     "data",
                     CsilTypeExpression::Group(CsilGroupExpression {
+                        compact: false,
                         entries: vec![bare_entry("x", text())],
                     }),
                 )],
@@ -11341,6 +11416,7 @@ func main() {
         let member = CsilRule {
             name: "Member".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     bare_entry("id", r#ref("MemberID")),
                     bare_entry("name", CsilTypeExpression::Builtin("text".to_string())),

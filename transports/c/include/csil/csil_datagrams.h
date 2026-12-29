@@ -24,6 +24,8 @@ void csil_datagram_init(csil_datagram *d, uint64_t op_ord, uint64_t seq,
                         const uint8_t *payload, size_t payload_len);
 csil_err csil_datagram_encode(const csil_datagram *d, uint8_t **out,
                               size_t *out_len);
+csil_err csil_datagram_encode_with_limit(const csil_datagram *d, size_t max, uint8_t **out,
+                              size_t *out_len);
 csil_err csil_datagram_decode(const uint8_t *frame, size_t len,
                               csil_datagram *out);
 void csil_datagram_free(csil_datagram *d);
@@ -46,6 +48,8 @@ void csil_compact_datagram_init(csil_compact_datagram *d, uint8_t op_ord,
                                 uint16_t seq, const uint8_t *body, size_t body_len);
 void csil_compact_datagram_set_epoch(csil_compact_datagram *d, uint8_t epoch);
 csil_err csil_compact_datagram_encode(const csil_compact_datagram *d, uint8_t **out,
+                                      size_t *out_len);
+csil_err csil_compact_datagram_encode_with_limit(const csil_compact_datagram *d, size_t max, uint8_t **out,
                                       size_t *out_len);
 csil_err csil_compact_datagram_decode(const uint8_t *frame, size_t len,
                                       csil_compact_datagram *out);

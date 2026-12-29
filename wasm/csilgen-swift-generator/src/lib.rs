@@ -851,7 +851,10 @@ fn first_swift_channel_example(input: &WasmGeneratorInput) -> Option<SwiftChanne
             continue;
         };
         for op in &service.operations {
-            if !matches!(op.direction, CsilServiceDirection::Bidirectional) {
+            if !matches!(
+                op.direction,
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+            ) {
                 continue;
             }
             let success = success_type(op.success_output());
@@ -3273,32 +3276,66 @@ fn emit_struct_codec(
     out.push_str(&format!("public extension {type_name} {{\n"));
     out.push_str("    /// The CBOR value tree for this record (deep, canonical key order).\n");
     out.push_str("    func toCborValue() throws -> CsilCborValue {\n");
-    out.push_str("        var csilEntries: [(CsilCborValue, CsilCborValue)] = []\n");
-    for (member, wire, entry, ty) in &canonical {
-        let wire_lit = swift_string_lit(wire);
-        if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
-            let enc = swift_enc_value(ty, "csilV", records, aliases, choice_codecs);
-            out.push_str(&format!(
+    if group.compact {
+        out.push_str("        var slots: [CsilCborValue] = []\n");
+        for (member, _, entry, ty) in &named {
+            if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
+                let enc = swift_enc_value(ty, "csilV", records, aliases, choice_codecs);
+                out.push_str(&format!("        if let csilV = self.{member} {{ slots.append({enc}) }} else {{ slots.append(.null) }}\n"));
+            } else {
+                let enc = swift_enc_value(
+                    ty,
+                    &format!("self.{member}"),
+                    records,
+                    aliases,
+                    choice_codecs,
+                );
+                out.push_str(&format!("        slots.append({enc})\n"));
+            }
+        }
+        out.push_str("        return .array(slots)\n    }\n\n");
+    } else {
+        out.push_str("        var csilEntries: [(CsilCborValue, CsilCborValue)] = []\n");
+        for (member, wire, entry, ty) in &canonical {
+            let wire_lit = swift_string_lit(wire);
+            if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
+                let enc = swift_enc_value(ty, "csilV", records, aliases, choice_codecs);
+                out.push_str(&format!(
                 "        if let csilV = self.{member} {{ csilEntries.append((.text({wire_lit}), {enc})) }}\n"
             ));
-        } else {
-            let enc = swift_enc_value(
-                ty,
-                &format!("self.{member}"),
-                records,
-                aliases,
-                choice_codecs,
-            );
-            out.push_str(&format!(
-                "        csilEntries.append((.text({wire_lit}), {enc}))\n"
-            ));
+            } else {
+                let enc = swift_enc_value(
+                    ty,
+                    &format!("self.{member}"),
+                    records,
+                    aliases,
+                    choice_codecs,
+                );
+                out.push_str(&format!(
+                    "        csilEntries.append((.text({wire_lit}), {enc}))\n"
+                ));
+            }
         }
+        out.push_str("        return .map(csilEntries)\n    }\n\n");
     }
-    out.push_str("        return .map(csilEntries)\n    }\n\n");
 
     out.push_str("    /// Reconstruct this record from a decoded CBOR value tree.\n");
     out.push_str("    init(cborValue: CsilCborValue) throws {\n");
-    for (member, wire, entry, ty) in &named {
+    if group.compact {
+        out.push_str(&format!("        let csilSlots = try CsilCbor.asArray(cborValue)\n        guard csilSlots.count == {} else {{ throw CsilCborError.malformed }}\n",named.len()));
+    }
+    for (index, (member, wire, entry, ty)) in named.iter().enumerate() {
+        if group.compact {
+            let slot = format!("csilSlots[{index}]");
+            let dec = swift_dec_value(ty, &slot, records, aliases, choice_codecs);
+            if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
+                let opt_ty = map_type(ty, true);
+                out.push_str(&format!("        let {member}: {opt_ty} = if {slot} == .null {{ nil }} else {{ {dec} }}\n"));
+            } else {
+                out.push_str(&format!("        let {member} = {dec}\n"));
+            }
+            continue;
+        }
         let wire_lit = swift_string_lit(wire);
         if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
             let opt_ty = map_type(ty, true);
@@ -3322,6 +3359,13 @@ fn emit_struct_codec(
         .map(|(member, _, _, _)| format!("{member}: {member}"))
         .collect();
     out.push_str(&format!("        self.init({})\n", init_args.join(", ")));
+    let fields = named
+        .iter()
+        .map(|(m, w, e, _)| (m.clone(), w.clone(), *e))
+        .collect::<Vec<_>>();
+    if emit_validate(&fields).is_some() {
+        out.push_str("        try self.validate()\n");
+    }
     out.push_str("    }\n\n");
 
     out.push_str("    /// Encode this record to canonical CSIL CBOR bytes.\n");
@@ -4178,7 +4222,7 @@ fn emit_service_protocol(name: &str, service: &CsilServiceDefinition) -> String 
                     ));
                 }
             }
-            CsilServiceDirection::Bidirectional => {
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay => {
                 let input = map_type(&op.input_type, false);
                 out.push_str(&format!("    func {method}(_ msg: {input}) throws\n"));
             }
@@ -4232,7 +4276,10 @@ fn emit_channel_router(name: &str, service: &CsilServiceDefinition) -> String {
     ));
     out.push_str("    switch op {\n");
     for op in &service.operations {
-        if !matches!(op.direction, CsilServiceDirection::Bidirectional) {
+        if !matches!(
+            op.direction,
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+        ) {
             continue;
         }
         let method = swift_ident(&op.name);
@@ -4268,7 +4315,10 @@ fn emit_channel_router_compact(name: &str, service: &CsilServiceDefinition) -> S
     ));
     out.push_str("    switch op {\n");
     for op in &service.operations {
-        if !matches!(op.direction, CsilServiceDirection::Bidirectional) {
+        if !matches!(
+            op.direction,
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+        ) {
             continue;
         }
         let Some(op_id) = op.wire_id else { continue };

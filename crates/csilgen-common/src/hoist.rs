@@ -235,7 +235,10 @@ impl Hoister {
                 }
             })
             .collect();
-        CsilGroupExpression { entries }
+        CsilGroupExpression {
+            compact: group.compact,
+            entries,
+        }
     }
 
     /// Rewrite a position that may itself be an inline composite (a field value,
@@ -365,7 +368,10 @@ mod tests {
     fn group_rule(name: &str, entries: Vec<CsilGroupEntry>) -> CsilRule {
         CsilRule {
             name: name.to_string(),
-            rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+            rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
+                entries,
+            }),
             position: CsilPosition {
                 line: 0,
                 column: 0,

@@ -144,6 +144,7 @@ mod tests {
 
     fn map() -> CsilTypeExpression {
         CsilTypeExpression::Group(CsilGroupExpression {
+            compact: false,
             entries: vec![CsilGroupEntry {
                 key: Some(CsilGroupKey::Type(CsilTypeExpression::Builtin(
                     "text".into(),

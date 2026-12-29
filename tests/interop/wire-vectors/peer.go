@@ -15,6 +15,13 @@ import (
 // roundTrip decodes data as the kind and encodes the value again.
 func roundTrip(kind string, data []byte) ([]byte, error, error) {
 	switch kind {
+	case "position":
+		v, err := api.DecodePosition(data)
+		if err != nil {
+			return nil, err, nil
+		}
+		out, err := api.EncodePosition(v)
+		return out, nil, err
 	case "holder":
 		v, err := api.DecodeHolder(data)
 		if err != nil {

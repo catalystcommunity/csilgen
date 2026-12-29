@@ -378,7 +378,7 @@ mod tests {
     use std::collections::HashMap;
 
     fn sample_input() -> WasmGeneratorInput {
-        let user_group = CsilGroupExpression {
+        let user_group = CsilGroupExpression { compact: false,
             entries: vec![
                 CsilGroupEntry {
                     key: Some(CsilGroupKey::Bare("id".to_string())),

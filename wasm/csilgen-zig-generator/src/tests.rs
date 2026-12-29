@@ -90,7 +90,10 @@ fn input_with_rules(
 fn group_rule(name: &str, entries: Vec<CsilGroupEntry>) -> CsilRule {
     CsilRule {
         name: name.to_string(),
-        rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+        rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
+            entries,
+        }),
         position: pos(),
         doc_comments: vec![],
     }
@@ -504,6 +507,7 @@ fn torture_inline_choice_rules() -> Vec<CsilRule> {
     let coord = bare_entry(
         "coord",
         CsilTypeExpression::Tuple(CsilGroupExpression {
+            compact: false,
             entries: vec![
                 positional_entry(CsilTypeExpression::Choice(vec![
                     builtin("text"),
@@ -1614,6 +1618,7 @@ fn record_typedef(name: &str, entries: Vec<CsilGroupEntry>) -> CsilRule {
     CsilRule {
         name: name.to_string(),
         rule_type: CsilRuleType::TypeDef(CsilTypeExpression::Group(CsilGroupExpression {
+            compact: false,
             entries,
         })),
         position: pos(),
@@ -3410,6 +3415,7 @@ fn a_synthesized_name_that_is_reserved_is_renamed() {
     // The hoister names the inline record of field `int` in `c` as `c_int`, a Zig
     // primitive type. The synthesized rule moves, the user rule `c` keeps its name.
     let inner = CsilTypeExpression::Group(CsilGroupExpression {
+        compact: false,
         entries: vec![bare_entry("a", builtin("int"))],
     });
     let rules = vec![group_rule("c", vec![bare_entry("int", inner)])];

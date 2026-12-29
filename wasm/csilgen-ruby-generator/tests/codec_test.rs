@@ -313,6 +313,7 @@ fn torture_spec() -> CsilSpecSerialized {
             bare_entry(
                 "pair",
                 CsilTypeExpression::Tuple(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: None,

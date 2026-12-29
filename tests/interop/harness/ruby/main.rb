@@ -222,8 +222,8 @@ def rpc_dispatch(handlers, req)
     v = OptBytes.from_cbor(req.payload)
     T::RPC::Reply.new("OptBytes", handlers.echo_opt_bytes(v).to_cbor)
   when "validate-constrained"
-    v = Constrained.from_cbor(req.payload)
     begin
+      v = Constrained.from_cbor(req.payload)
       # The typed error arm rides as a status-0 `ServiceError` variant.
       T::RPC::Reply.new("Constrained", handlers.validate_constrained(v).to_cbor)
     rescue ArgumentError => e

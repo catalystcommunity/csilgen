@@ -61,8 +61,8 @@ envelope across every transport.
   ```
 
 - **Field keys in payloads** follow `docs/cbor-wire-contract.md` unchanged: a
-  record encodes as a CBOR map keyed by the **CSIL field names verbatim**
-  (snake_case). The transport envelope keys defined in these specs are a
+  record uses a map with the CSIL field names by default. An `@compact`
+  record uses an array in declaration order. The transport envelope keys defined in these specs are a
   *separate namespace* from payload field keys; they never collide.
 
 ### Envelope key style
@@ -254,21 +254,13 @@ is an **injected dependency** behind a small seam, so a host can supply an exoti
 or proprietary carrier (QUIC, WebRTC with full ICE/DTLS, a platform RTP stack, an
 in-process channel) **without modifying the library**.
 
-Each language exposes the seam idiomatically, but the shape is the same in all
-four:
+The host supplies the connection. For RPC and Events, the carrier sends and
+receives one frame at a time. For Datagrams, the carrier sends and receives
+one packet at a time. The packet must fit the negotiated limit.
 
-- **Stream/frame transports** (RPC, Events) take a carrier that can *send a
-  delimited message* and *receive a delimited message* (`send(bytes)` /
-  `recv() -> bytes`, plus open/close). The library handles length-prefixing,
-  frame boundaries, and lifecycle on top. Built-in implementations cover HTTP,
-  WebSocket, and TCP/TLS streams; a host implements the same seam for anything
-  else.
-- **Datagram transports** take a carrier that can *send one datagram* and
-  *receive one datagram* (each ≤ the channel MTU), with no delivery or ordering
-  guarantee. The library handles the datagram envelope/header, sequence accounting
-  hooks, and profile selection. Built-in implementations cover UDP and (in the
-  browser/TS lib) a WebRTC unreliable DataChannel; a host plugs QUIC datagrams,
-  WebTransport, or a platform media stack into the same seam.
+The host supplies HTTP, WebSocket, TLS, WebRTC, QUIC, and WebTransport.
+See the [carrier table](../transports/README.md#carrier-support) for the
+implementations that each library supplies.
 
 The conformance vectors test the library *above* the seam (envelope bytes,
 framing, lifecycle) independently of any real socket, which is why a library can

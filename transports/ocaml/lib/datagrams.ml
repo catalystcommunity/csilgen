@@ -8,12 +8,16 @@ type datagram = { op_ord : int64; seq : int64; payload : bytes }
 
 let new_datagram op_ord seq payload = { op_ord; seq; payload }
 
-let encode_datagram (d : datagram) =
+let check_size max data =
+  if Bytes.length data > max then invalid_arg "datagram exceeds maximum size";
+  data
+
+let encode_datagram ?(max=max_datagram_default) (d : datagram) =
   Cbor.encode
     (Cbor.Array
        [
          Cbor.Uint version; Cbor.Uint d.op_ord; Cbor.Uint d.seq; tag24 d.payload;
-       ])
+       ]) |> check_size max
 
 let int_field v =
   match as_u64 v with
@@ -52,7 +56,7 @@ let new_compact_datagram c_op_ord c_seq body =
 
 let compact_with_epoch d epoch = { d with epoch = Some epoch }
 
-let encode_compact_datagram (d : compact_datagram) =
+let encode_compact_datagram ?(max=max_datagram_default) (d : compact_datagram) =
   let buf = Buffer.create (5 + Bytes.length d.body) in
   let flags = match d.epoch with Some _ -> flag_epoch | None -> 0 in
   Buffer.add_char buf (Char.chr ((compact_ver lsl 4) lor (flags land 0x0f)));
@@ -63,7 +67,7 @@ let encode_compact_datagram (d : compact_datagram) =
   | Some e -> Buffer.add_char buf (Char.chr (e land 0xff))
   | None -> ());
   Buffer.add_bytes buf d.body;
-  Buffer.to_bytes buf
+  Buffer.to_bytes buf |> check_size max
 
 let decode_compact_datagram b =
   let n = Bytes.length b in

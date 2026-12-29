@@ -3,10 +3,12 @@
 # helpers of the codec module are called with `cbor_decode`/`cbor_encode`.
 import sys
 
+from api.types import Position
 from api.types import Holder
 from api import codec
 
 SHAPES = {
+    "position": (Position.from_cbor, lambda value: value.to_cbor()),
     "holder": (Holder.from_cbor, lambda value: value.to_cbor()),
     "contact": (
         lambda data: codec._decode_contact_value(codec.cbor_decode(data)),

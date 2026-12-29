@@ -105,6 +105,7 @@ impl Splicer<'_> {
             CsilTypeExpression::Group(group) => CsilTypeExpression::Group(self.record(group, 0)),
             // A keyless tuple element is a positional value, not a splice.
             CsilTypeExpression::Tuple(group) => CsilTypeExpression::Tuple(CsilGroupExpression {
+                compact: group.compact,
                 entries: group
                     .entries
                     .iter()
@@ -140,7 +141,10 @@ impl Splicer<'_> {
                 None => entries.push(self.entry(entry)),
             }
         }
-        CsilGroupExpression { entries }
+        CsilGroupExpression {
+            compact: group.compact,
+            entries,
+        }
     }
 
     /// The entries a keyless, single-occurrence group reference stands for. An
@@ -216,7 +220,10 @@ mod tests {
     }
 
     fn group(entries: Vec<CsilGroupEntry>) -> CsilTypeExpression {
-        CsilTypeExpression::Group(CsilGroupExpression { entries })
+        CsilTypeExpression::Group(CsilGroupExpression {
+            compact: false,
+            entries,
+        })
     }
 
     fn uint() -> CsilTypeExpression {
@@ -327,6 +334,7 @@ mod tests {
         let tuple = rule(
             "Pair",
             CsilRuleType::TypeDef(CsilTypeExpression::Tuple(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare(CsilTypeExpression::Reference("a".to_string()))],
             })),
         );

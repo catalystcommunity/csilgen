@@ -657,6 +657,7 @@ fn convert_size_constraint(size: &SizeConstraint) -> CsilSizeConstraint {
 
 fn convert_group_expression(group_expr: &GroupExpression) -> CsilGroupExpression {
     CsilGroupExpression {
+        compact: group_expr.compact,
         entries: group_expr.entries.iter().map(convert_group_entry).collect(),
     }
 }
@@ -811,6 +812,7 @@ fn convert_service_operation(operation: &ServiceOperation) -> CsilServiceOperati
 fn convert_service_direction(direction: &ServiceDirection) -> CsilServiceDirection {
     match direction {
         ServiceDirection::Unidirectional => CsilServiceDirection::Unidirectional,
+        ServiceDirection::OneWay => CsilServiceDirection::OneWay,
         ServiceDirection::Bidirectional => CsilServiceDirection::Bidirectional,
         ServiceDirection::Reverse => CsilServiceDirection::Reverse,
     }
@@ -1306,6 +1308,7 @@ mod tests {
                 Rule {
                     name: "User".to_string(),
                     rule_type: RuleType::GroupDef(GroupExpression {
+                        compact: false,
                         entries: vec![
                             GroupEntry {
                                 key: Some(GroupKey::Bare("name".to_string())),

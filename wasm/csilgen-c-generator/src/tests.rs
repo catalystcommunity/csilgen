@@ -82,7 +82,10 @@ fn hoisted(input: WasmGeneratorInput) -> WasmGeneratorInput {
 fn group_rule(name: &str, entries: Vec<CsilGroupEntry>) -> CsilRule {
     CsilRule {
         name: name.to_string(),
-        rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+        rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
+            entries,
+        }),
         position: pos(),
         doc_comments: vec![],
     }
@@ -1330,6 +1333,7 @@ fn record_typedef(name: &str, entries: Vec<CsilGroupEntry>) -> CsilRule {
     CsilRule {
         name: name.to_string(),
         rule_type: CsilRuleType::TypeDef(CsilTypeExpression::Group(CsilGroupExpression {
+            compact: false,
             entries,
         })),
         position: pos(),
@@ -2022,6 +2026,7 @@ fn torture_inline_choice_rule() -> CsilRule {
         occurrence: Some(CsilOccurrence::ZeroOrMore),
     };
     let coord = CsilTypeExpression::Tuple(CsilGroupExpression {
+        compact: false,
         entries: vec![
             CsilGroupEntry {
                 key: None,
@@ -3867,6 +3872,7 @@ int main(void) {{
 #[test]
 fn keyword_op_and_tuple_alias_boundary_compile() {
     let pair = CsilTypeExpression::Tuple(CsilGroupExpression {
+        compact: false,
         entries: vec![
             bare_entry("tag", builtin("text")),
             bare_entry("value", builtin("int")),

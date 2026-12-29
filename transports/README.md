@@ -67,13 +67,32 @@ needed (no binaries/packages are published yet).
 
 ## Reference libraries
 
-Each library is **hand-maintained** (not generated, not a wasm generator) and
-provides a matched **client and server** for all three transports. They own the
-envelope codecs, framing, and lifecycle; the byte/datagram **carrier is injected**
-(bring-your-own-carrier), so a host plugs HTTP, WebSocket, TCP, UDP, QUIC, WebRTC,
-or a platform media stack by implementing a small seam — without modifying the
-library. Built-in carriers cover the common cases (length-prefixed streams, UDP,
-in-memory loopback); everything else is the host's seam implementation.
+### Carrier support
+
+The host supplies the connection. The reference libraries supply the
+envelope codecs. Use the following table to select a carrier.
+
+| Languages | Supplied carrier support |
+| --- | --- |
+| C#, Go, Java, Kotlin, OCaml, Python, Ruby, Rust | Stream framing, loopback, and UDP |
+| C, Dart, Elixir, Swift, TypeScript, Zig | Stream framing and loopback |
+| PHP | In-memory carrier |
+
+The host supplies HTTP, WebSocket, TLS, WebRTC, QUIC, and WebTransport.
+For Rust, see the [WebTransport adapter example](rust/examples/webtransport.rs).
+Connect the callbacks to a session in the host application.
+
+### Update a client or server
+
+Regenerate the code and update the transport library together.
+The Rust decoder now checks generated record constraints before dispatch.
+Handle `ChannelRouteError::Validation` for invalid channel input.
+A Rust RPC host can use `CsilCborError::validation_message()` to select
+a declared error reply.
+
+Check the error from each datagram encoder. In Rust, use `?` with
+`CompactDatagram::encode()`. In Go, check the second return value from
+`CompactDatagram.Encode()`. In Swift, use `try` with both encoders.
 
 The **conformance vectors** under `transports/conformance/` are the source of
 truth for byte layout. They are generated from the Rust reference

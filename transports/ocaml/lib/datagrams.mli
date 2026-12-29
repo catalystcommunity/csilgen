@@ -13,7 +13,7 @@ val max_datagram_default : int
 type datagram = { op_ord : int64; seq : int64; payload : bytes }
 
 val new_datagram : int64 -> int64 -> bytes -> datagram
-val encode_datagram : datagram -> bytes
+val encode_datagram : ?max:int -> datagram -> bytes
 val decode_datagram : bytes -> (datagram, Conventions.error) result
 
 (* A datagram in the compact fixed-header profile. Header layout:
@@ -29,7 +29,7 @@ type compact_datagram = {
 
 val new_compact_datagram : int -> int -> bytes -> compact_datagram
 val compact_with_epoch : compact_datagram -> int -> compact_datagram
-val encode_compact_datagram : compact_datagram -> bytes
+val encode_compact_datagram : ?max:int -> compact_datagram -> bytes
 
 val decode_compact_datagram :
   bytes -> (compact_datagram, Conventions.error) result

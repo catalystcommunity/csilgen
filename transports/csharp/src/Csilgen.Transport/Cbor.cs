@@ -196,7 +196,7 @@ public static class Cbor
     // declared length is checked against the remaining input, but one input byte can
     // become a much larger value, so reserving the full declared length lets a small
     // frame reserve a large multiple of its size at every nesting level.
-    private const int PreallocLimit = 1024;
+    private const int PreallocLimit = 1;
 
     private static (CborValue Value, int Consumed) DecodeValue(ReadOnlySpan<byte> b, int depth = 0)
     {

@@ -59,7 +59,10 @@ fn rule(name: &str, rule_type: CsilRuleType) -> CsilRule {
 fn record(name: &str, entries: Vec<CsilGroupEntry>) -> CsilRule {
     rule(
         name,
-        CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+        CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
+            entries,
+        }),
     )
 }
 
@@ -396,6 +399,7 @@ void main() {
 #[test]
 fn synthesized_rule_names_are_checked_against_derived_names() {
     let inline = CsilTypeExpression::Group(CsilGroupExpression {
+        compact: false,
         entries: vec![entry("x", builtin("int"))],
     });
     let rules = vec![

@@ -29,14 +29,16 @@ export class Datagram {
     this.payload = payload;
   }
 
-  encode(): Uint8Array {
+  encode(max = MAX_DATAGRAM_DEFAULT): Uint8Array {
     const arr: Cbor[] = [
       cborInt(VERSION),
       cborInt(this.op_ord),
       cborInt(this.seq),
       tag24(this.payload),
     ];
-    return encodeValue(cborArray(arr));
+    const out = encodeValue(cborArray(arr));
+    if (out.length > max) throw TransportError.frameTooLarge(out.length, max);
+    return out;
   }
 
   static decode(bytes: Uint8Array): Datagram {
@@ -80,7 +82,7 @@ export class CompactDatagram {
     return this;
   }
 
-  encode(): Uint8Array {
+  encode(max = MAX_DATAGRAM_DEFAULT): Uint8Array {
     const hasEpoch = this.epoch !== undefined;
     const flags = hasEpoch ? FLAG_EPOCH : 0;
     const headerLen = hasEpoch ? 5 : 4;
@@ -91,6 +93,7 @@ export class CompactDatagram {
     out[3] = this.seq & 0xff;
     if (hasEpoch) out[4] = this.epoch! & 0xff;
     out.set(this.body, headerLen);
+    if (out.length > max) throw TransportError.frameTooLarge(out.length, max);
     return out;
   }
 

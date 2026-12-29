@@ -31,6 +31,7 @@ static size_t unhex(const char *s, uint8_t *out) {
 
 static int round_trip(const char *kind, const uint8_t *in, size_t n, uint8_t **out,
                       size_t *out_len) {
+    if (strcmp(kind, "position") == 0) ROUND_TRIP(Position, in, n, out, out_len);
     if (strcmp(kind, "holder") == 0) ROUND_TRIP(Holder, in, n, out, out_len);
     if (strcmp(kind, "contact") == 0) ROUND_TRIP(Contact, in, n, out, out_len);
     if (strcmp(kind, "output") == 0) ROUND_TRIP(LookupReadCountsOutput, in, n, out, out_len);

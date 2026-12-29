@@ -1270,6 +1270,7 @@ mod tests {
         let spec = create_test_spec(vec![create_test_rule(
             "TestGroup",
             RuleType::GroupDef(GroupExpression {
+                compact: false,
                 entries: vec![
                     GroupEntry {
                         key: Some(crate::ast::GroupKey::Bare("name".to_string())),
@@ -1301,7 +1302,10 @@ mod tests {
     fn test_lint_empty_group() {
         let spec = create_test_spec(vec![create_test_rule(
             "EmptyGroup",
-            RuleType::GroupDef(GroupExpression { entries: vec![] }),
+            RuleType::GroupDef(GroupExpression {
+                compact: false,
+                entries: vec![],
+            }),
         )]);
         let config = LintConfig::default();
         let result = lint_spec(&spec, &config).unwrap();
@@ -1315,6 +1319,7 @@ mod tests {
         let spec = create_test_spec(vec![create_test_rule(
             "TestGroup",
             RuleType::GroupDef(GroupExpression {
+                compact: false,
                 entries: vec![GroupEntry {
                     key: Some(crate::ast::GroupKey::Bare("CamelCaseField".to_string())),
                     value_type: TypeExpression::Builtin("text".to_string()),
@@ -1440,6 +1445,7 @@ service Svc {
         let spec = create_test_spec(vec![create_test_rule(
             "user",
             RuleType::TypeDef(TypeExpression::Group(GroupExpression {
+                compact: false,
                 entries: vec![GroupEntry {
                     key: Some(crate::ast::GroupKey::Bare("name".to_string())),
                     value_type: TypeExpression::Builtin("text".to_string()),
@@ -1563,6 +1569,7 @@ service Svc {
         let spec = create_test_spec(vec![create_test_rule(
             "inconsistent_metadata",
             RuleType::GroupDef(GroupExpression {
+                compact: false,
                 entries: vec![
                     GroupEntry {
                         key: Some(GroupKey::Bare("field1".to_string())),
@@ -1596,25 +1603,25 @@ service Svc {
     fn test_complexity_linting() {
         // Test deeply nested structure - create a structure with max_nesting_depth + 2 levels
         // This should exceed the default max_nesting_depth of 5
-        let deeply_nested = TypeExpression::Group(GroupExpression {
+        let deeply_nested = TypeExpression::Group(GroupExpression { compact: false,
             entries: vec![GroupEntry {
                 key: Some(crate::ast::GroupKey::Bare("level1".to_string())),
-                value_type: TypeExpression::Group(GroupExpression {
+                value_type: TypeExpression::Group(GroupExpression { compact: false,
                     entries: vec![GroupEntry {
                         key: Some(crate::ast::GroupKey::Bare("level2".to_string())),
-                        value_type: TypeExpression::Group(GroupExpression {
+                        value_type: TypeExpression::Group(GroupExpression { compact: false,
                             entries: vec![GroupEntry {
                                 key: Some(crate::ast::GroupKey::Bare("level3".to_string())),
-                                value_type: TypeExpression::Group(GroupExpression {
+                                value_type: TypeExpression::Group(GroupExpression { compact: false,
                                     entries: vec![GroupEntry {
                                         key: Some(crate::ast::GroupKey::Bare("level4".to_string())),
-                                        value_type: TypeExpression::Group(GroupExpression {
+                                        value_type: TypeExpression::Group(GroupExpression { compact: false,
                                             entries: vec![GroupEntry {
                                                 key: Some(crate::ast::GroupKey::Bare("level5".to_string())),
-                                                value_type: TypeExpression::Group(GroupExpression {
+                                                value_type: TypeExpression::Group(GroupExpression { compact: false,
                                                     entries: vec![GroupEntry {
                                                         key: Some(crate::ast::GroupKey::Bare("level6".to_string())),
-                                                        value_type: TypeExpression::Group(GroupExpression {
+                                                        value_type: TypeExpression::Group(GroupExpression { compact: false,
                                                             entries: vec![GroupEntry {
                                                                 key: Some(crate::ast::GroupKey::Bare("level7".to_string())),
                                                                 value_type: TypeExpression::Builtin("text".to_string()),
@@ -1686,7 +1693,10 @@ service Svc {
 
         let spec = create_test_spec(vec![create_test_rule(
             "large_group",
-            RuleType::GroupDef(GroupExpression { entries }),
+            RuleType::GroupDef(GroupExpression {
+                compact: false,
+                entries,
+            }),
         )]);
         let config = LintConfig::default();
         let result = lint_spec(&spec, &config).unwrap();

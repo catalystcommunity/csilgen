@@ -26,6 +26,7 @@ fn create_test_csil_spec_with_services() -> CsilSpec {
             Rule {
                 name: "User".to_string(),
                 rule_type: RuleType::GroupDef(GroupExpression {
+                    compact: false,
                     entries: vec![
                         GroupEntry {
                             key: Some(GroupKey::Bare("name".to_string())),

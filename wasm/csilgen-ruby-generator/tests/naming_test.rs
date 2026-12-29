@@ -233,6 +233,7 @@ fn hoisted_names_are_checked_like_declared_rules() {
             vec![bare_entry(
                 "client",
                 CsilTypeExpression::Group(CsilGroupExpression {
+                    compact: false,
                     entries: vec![bare_entry("a", builtin("int"))],
                 }),
             )],

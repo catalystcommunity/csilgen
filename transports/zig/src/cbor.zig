@@ -166,7 +166,7 @@ pub fn decode_value(alloc: std.mem.Allocator, b: []const u8) Error!Decoded {
 // declared length is checked against the remaining input, but one input byte can
 // become a much larger value, so reserving the full declared length lets a small
 // frame reserve a large multiple of its size at every nesting level.
-const prealloc_limit: usize = 1024;
+const prealloc_limit: usize = 1;
 
 fn decode_value_depth(alloc: std.mem.Allocator, b: []const u8, depth: usize) Error!Decoded {
     if (depth > 64) return error.Malformed;

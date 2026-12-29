@@ -22,13 +22,17 @@ func NewDatagram(opOrd, seq uint64, payload []byte) Datagram {
 }
 
 func (d Datagram) Encode() ([]byte, error) {
+	return d.EncodeWithLimit(MaxDatagramDefault)
+}
+
+func (d Datagram) EncodeWithLimit(max int) ([]byte, error) {
 	arr := cArray{
 		cUint(VERSION),
 		cUint(d.OpOrd),
 		cUint(d.Seq),
 		tag24(d.Payload),
 	}
-	return encodeValue(arr), nil
+	return checkedDatagram(encodeValue(arr), max)
 }
 
 func DecodeDatagram(b []byte) (Datagram, error) {
@@ -89,7 +93,18 @@ func (d CompactDatagram) WithEpoch(epoch uint8) CompactDatagram {
 	return d
 }
 
-func (d CompactDatagram) Encode() []byte {
+func checkedDatagram(data []byte, max int) ([]byte, error) {
+	if len(data) > max {
+		return nil, ErrFrameTooLarge{Got: len(data), Max: max}
+	}
+	return data, nil
+}
+
+func (d CompactDatagram) Encode() ([]byte, error) {
+	return d.EncodeWithLimit(MaxDatagramDefault)
+}
+
+func (d CompactDatagram) EncodeWithLimit(max int) ([]byte, error) {
 	var flags uint8
 	if d.Epoch != nil {
 		flags = flagEpoch
@@ -102,7 +117,7 @@ func (d CompactDatagram) Encode() []byte {
 		out = append(out, *d.Epoch)
 	}
 	out = append(out, d.Body...)
-	return out
+	return checkedDatagram(out, max)
 }
 
 func DecodeCompactDatagram(b []byte) (CompactDatagram, error) {

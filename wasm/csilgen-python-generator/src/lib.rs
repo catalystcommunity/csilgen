@@ -1275,7 +1275,10 @@ fn first_channel_example(
             continue;
         };
         for op in &service.operations {
-            if !matches!(op.direction, CsilServiceDirection::Bidirectional) {
+            if !matches!(
+                op.direction,
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+            ) {
                 continue;
             }
             // The router decodes the input; the encoder encodes the output. Require both
@@ -3119,7 +3122,9 @@ impl PythonGenerator {
             .filter(|op| {
                 matches!(
                     op.direction,
-                    CsilServiceDirection::Unidirectional | CsilServiceDirection::Bidirectional
+                    CsilServiceDirection::Unidirectional
+                        | CsilServiceDirection::Bidirectional
+                        | CsilServiceDirection::OneWay
                 )
             })
             .collect();
@@ -3136,7 +3141,9 @@ impl PythonGenerator {
                 } else {
                     let input_type = self.map_type_expression(&op.input_type)?;
                     match op.direction {
-                        CsilServiceDirection::Bidirectional => format!("msg: {input_type}, "),
+                        CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay => {
+                            format!("msg: {input_type}, ")
+                        }
                         _ => format!("req: {input_type}, "),
                     }
                 };
@@ -3149,7 +3156,7 @@ impl PythonGenerator {
                             "    def {method_name}(self, {input_param}ctx: dict) -> {output_type}:\n"
                         ));
                     }
-                    CsilServiceDirection::Bidirectional => {
+                    CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay => {
                         // Fire-and-forget channel inbound: the implementer's
                         // connection plumbing pulls a frame, the router decodes
                         // it, and this method handles it.
@@ -3182,7 +3189,12 @@ impl PythonGenerator {
             let bidi_ops: Vec<&CsilServiceOperation> = service
                 .operations
                 .iter()
-                .filter(|op| matches!(op.direction, CsilServiceDirection::Bidirectional))
+                .filter(|op| {
+                    matches!(
+                        op.direction,
+                        CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+                    )
+                })
                 .collect();
 
             out.push_str(&format!(
@@ -4297,7 +4309,17 @@ fn emit_record_codec(
             out.push_str(&format!("    csil_m[\"{}\"] = {enc}\n", field.wire));
         }
     }
-    out.push_str("    return csil_m\n\n");
+    if group.compact {
+        let slots = fields
+            .iter()
+            .map(|f| format!("csil_m.get({:?})", f.wire))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out = out.replace(" -> Dict[Any, Any]:", " -> list:");
+        out.push_str(&format!("    return [{slots}]\n\n"));
+    } else {
+        out.push_str("    return csil_m\n\n");
+    }
 
     // Decoder: read by wire key in declaration order, then construct the dataclass.
     // The tree must be a CBOR map before any field lookup makes sense — a wrong
@@ -4306,7 +4328,12 @@ fn emit_record_codec(
     out.push_str(&format!(
         "def _decode_{suffix}_value(tree: Any) -> \"{class_name}\":\n"
     ));
-    out.push_str("    tree = _CsilMap(_csil_expect_map(tree))\n");
+    if group.compact {
+        let keys = fields.iter().map(|f| &f.wire).collect::<Vec<_>>();
+        out.push_str(&format!("    if not isinstance(tree, list) or len(tree) != {}:\n        raise CsilDecodeError('invalid compact record')\n    tree = dict(zip({keys:?}, tree))\n",keys.len()));
+    } else {
+        out.push_str("    tree = _CsilMap(_csil_expect_map(tree))\n");
+    }
     if fields.is_empty() {
         out.push_str(&format!("    return {class_name}()\n\n\n"));
     } else {
@@ -5730,6 +5757,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "UpdateRequest".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: Some(CsilGroupKey::Bare("id".to_string())),
@@ -5799,6 +5827,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "User".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: Some(CsilGroupKey::Bare("name".to_string())),
@@ -5845,6 +5874,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "User".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("name".to_string())),
                         value_type: CsilTypeExpression::Builtin("text".to_string()),
@@ -6068,6 +6098,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "Message".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: Some(CsilGroupKey::Bare("content".to_string())),
@@ -6114,6 +6145,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "ConditionalData".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: Some(CsilGroupKey::Bare("type".to_string())),
@@ -6164,6 +6196,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "TypeTest".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: Some(CsilGroupKey::Bare("numbers".to_string())),
@@ -6242,6 +6275,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "test-class".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("field-name".to_string())),
                         value_type: CsilTypeExpression::Builtin("text".to_string()),
@@ -6289,7 +6323,10 @@ mod tests {
             rules: vec![
                 CsilRule {
                     name: "User".to_string(),
-                    rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries: vec![] }),
+                    rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                        compact: false,
+                        entries: vec![],
+                    }),
                     position: create_test_position(),
                     doc_comments: Vec::new(),
                 },
@@ -6335,6 +6372,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "Task".to_string(),
                 rule_type: CsilRuleType::TypeDef(CsilTypeExpression::Group(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: Some(CsilGroupKey::Bare("uuid".to_string())),
@@ -6375,6 +6413,7 @@ mod tests {
         CsilRule {
             name: name.to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: fields
                     .into_iter()
                     .map(|(key, value_type)| CsilGroupEntry {
@@ -6649,6 +6688,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "Sample".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare(field.to_string())),
                         value_type,
@@ -6699,6 +6739,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "User".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: Some(CsilGroupKey::Bare("balance".to_string())),
@@ -6945,6 +6986,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "Account".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: Some(CsilGroupKey::Bare("nickname".to_string())),
@@ -6990,6 +7032,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "Paging".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: Some(CsilGroupKey::Bare("limit".to_string())),
@@ -7038,6 +7081,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "Wallet".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("balance".to_string())),
                         value_type: CsilTypeExpression::Constrained {
@@ -7075,6 +7119,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "Money".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: Some(CsilGroupKey::Bare("balance".to_string())),
@@ -7219,6 +7264,7 @@ mod tests {
         entries: Vec<(Option<&str>, CsilTypeExpression, Option<CsilOccurrence>)>,
     ) -> CsilGroupExpression {
         CsilGroupExpression {
+            compact: false,
             entries: entries
                 .into_iter()
                 .map(|(key, value_type, occurrence)| CsilGroupEntry {
@@ -7329,6 +7375,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "ShippingForm".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: Some(CsilGroupKey::Bare("country".to_string())),
@@ -7418,6 +7465,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "R".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: None,
@@ -7488,6 +7536,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "Account".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: Some(CsilGroupKey::Bare("tier".to_string())),
@@ -8038,7 +8087,10 @@ mod tests {
     fn group_rule_entries(name: &str, entries: Vec<CsilGroupEntry>) -> CsilRule {
         CsilRule {
             name: name.to_string(),
-            rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+            rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
+                entries,
+            }),
             position: create_test_position(),
             doc_comments: Vec::new(),
         }
@@ -10724,9 +10776,11 @@ print("ok")
                 name: "Shape".to_string(),
                 rule_type: CsilRuleType::GroupChoice(vec![
                     CsilGroupExpression {
+                        compact: false,
                         entries: vec![bare("a", int())],
                     },
                     CsilGroupExpression {
+                        compact: false,
                         entries: vec![bare("b", int())],
                     },
                 ]),
@@ -10808,6 +10862,7 @@ print("ok")
 
     fn inline_group(fields: Vec<(&str, CsilTypeExpression)>) -> CsilTypeExpression {
         CsilTypeExpression::Group(CsilGroupExpression {
+            compact: false,
             entries: fields
                 .into_iter()
                 .map(|(key, value_type)| bare(key, value_type))
@@ -11321,6 +11376,7 @@ print("ok")
                     (
                         "pair",
                         CsilTypeExpression::Tuple(CsilGroupExpression {
+                            compact: false,
                             entries: vec![bare("a", int_ty()), bare("b", text_ty())],
                         }),
                     ),
