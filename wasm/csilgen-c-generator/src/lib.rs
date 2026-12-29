@@ -1265,6 +1265,17 @@ fn emit_int_enum(content: &mut String, name: &str, values: &[i64]) {
     content.push_str(&format!("}} {name};\n\n"));
 }
 
+// A count of zero can mean an empty collection. A tuple has no pointer
+// for the whole value. Use a separate flag for these optional slots.
+fn needs_presence_flag(ty: &CsilTypeExpression) -> bool {
+    matches!(
+        unwrap_constrained(ty),
+        CsilTypeExpression::Array { .. }
+            | CsilTypeExpression::Map { .. }
+            | CsilTypeExpression::Tuple(_)
+    )
+}
+
 fn emit_struct(content: &mut String, name: &str, group: &CsilGroupExpression, config: &CConfig) {
     content.push_str(&format!("/* {name} is a structured data type. */\n"));
     content.push_str(&format!("typedef struct {name} {{\n"));
@@ -1272,6 +1283,12 @@ fn emit_struct(content: &mut String, name: &str, group: &CsilGroupExpression, co
         if let Some(field) = entry_field_name(&entry.key) {
             if let Some(description) = field_description(entry) {
                 content.push_str(&format!("    /* {description} */\n"));
+            }
+            if group.compact
+                && matches!(entry.occurrence, Some(CsilOccurrence::Optional))
+                && needs_presence_flag(&entry.value_type)
+            {
+                content.push_str(&format!("    bool {}_present;\n", c_member(&field)));
             }
             emit_field(
                 content,
@@ -2329,9 +2346,13 @@ fn emit_enc_field(
         )
     };
     let base = unwrap_constrained(&field.value_type);
+    let flagged = field.compact && field.optional && needs_presence_flag(base);
+    if flagged {
+        out.push_str(&format!("    if (v->{member}_present) {{\n"));
+    }
     match base {
         CsilTypeExpression::Array { element_type, .. } => {
-            if field.optional {
+            if field.optional && !flagged {
                 out.push_str(&format!("    if (v->{member}_count) {{\n"));
                 emit_enc_array_body(out, "        ", field, element_type, scope, warnings);
                 out.push_str("    }\n");
@@ -2340,7 +2361,7 @@ fn emit_enc_field(
             }
         }
         CsilTypeExpression::Map { key, value, .. } => {
-            if field.optional {
+            if field.optional && !flagged {
                 out.push_str(&format!("    if (v->{member}_count) {{\n"));
                 emit_enc_map_body(out, "        ", field, (key, value), scope, warnings);
                 out.push_str("    }\n");
@@ -2398,6 +2419,9 @@ fn emit_enc_field(
             }
         }
     }
+    if flagged {
+        out.push_str("    }\n");
+    }
 }
 
 /// Emit the decode of one record field from the decoded map `m` into `out->member`.
@@ -2421,6 +2445,12 @@ fn emit_dec_field(
         ));
     }
     let base = unwrap_constrained(&field.value_type);
+    let flagged = field.compact && field.optional && needs_presence_flag(base);
+    if flagged {
+        out.push_str(&format!(
+            "    out->{member}_present = csilc_f != NULL;\n    if (out->{member}_present) {{\n"
+        ));
+    }
     match base {
         CsilTypeExpression::Array { element_type, .. } => {
             let elem = base_c_type(element_type, &default_config());
@@ -2587,6 +2617,9 @@ fn emit_dec_field(
             }
         }
     }
+    if flagged {
+        out.push_str("    }\n");
+    }
 }
 
 /// A throwaway default config for the codec's type-spelling lookups, where the
@@ -2670,6 +2703,12 @@ fn emit_record_codec(
         out.push_str(
         "    if (!m || m->kind != CSILC_MAP || m->as.map.duplicate || m->as.map.long_key) return -1;\n",
     );
+    }
+    if fields
+        .iter()
+        .any(|f| f.compact && f.optional && needs_presence_flag(&f.value_type))
+    {
+        out.push_str(&format!("    *out = ({name}){{0}};\n"));
     }
     for (index, field) in fields.iter().enumerate() {
         emit_dec_field(out, field, index, scope, warnings);
