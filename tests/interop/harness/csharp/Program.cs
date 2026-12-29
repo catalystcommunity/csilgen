@@ -356,18 +356,9 @@ internal static class Harness
                         }
 
                     case "validate-constrained":
-                        Constrained input;
                         try
                         {
-                            input = Codec.Decode<Constrained>(req.Payload);
-                        }
-                        catch (Exception e)
-                        {
-                            return HandlerOutcome.Transport(Status.MalformedEnvelope, e.Message);
-                        }
-
-                        try
-                        {
+                            var input = Codec.Decode<Constrained>(req.Payload);
                             return HandlerOutcome.Reply("Constrained", Codec.Encode(handlers.ValidateConstrained(input)));
                         }
                         catch (ArgumentException e)

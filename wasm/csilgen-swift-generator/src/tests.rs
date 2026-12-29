@@ -95,7 +95,10 @@ fn opt_entry(name: &str, value_type: CsilTypeExpression) -> CsilGroupEntry {
 fn group_rule(name: &str, entries: Vec<CsilGroupEntry>) -> CsilRule {
     CsilRule {
         name: name.to_string(),
-        rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+        rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
+            entries,
+        }),
         position: pos(),
         doc_comments: Vec::new(),
     }
@@ -949,6 +952,7 @@ fn inline_choice_as_tuple_element_hoists_to_a_synthesized_type() {
     // decoded via a type-mismatched `asText`), so this also exercises the new general
     // tuple codec, not just the hoisting.
     let tuple_group = CsilGroupExpression {
+        compact: false,
         entries: vec![
             bare_entry(
                 "lat_or_lon",
@@ -998,6 +1002,7 @@ fn single_element_tuple_with_an_inline_choice_collapses_to_the_bare_hoisted_type
     // tuple wrapper, per `map_tuple`'s existing collapse) but must still be a 1-element
     // CBOR array on the wire, not the bare element itself.
     let tuple_group = CsilGroupExpression {
+        compact: false,
         entries: vec![bare_entry(
             "only",
             CsilTypeExpression::Choice(vec![builtin("text"), text_literal("a"), text_literal("b")]),
@@ -2970,7 +2975,10 @@ fn positional(value_type: CsilTypeExpression, optional: bool) -> CsilGroupEntry 
 }
 
 fn tuple(entries: Vec<CsilGroupEntry>) -> CsilTypeExpression {
-    CsilTypeExpression::Tuple(CsilGroupExpression { entries })
+    CsilTypeExpression::Tuple(CsilGroupExpression {
+        compact: false,
+        entries,
+    })
 }
 
 /// Every shape that once made generated Swift fail to compile or lose data: tuple
@@ -3715,6 +3723,7 @@ fn services_with_the_same_swift_name_keep_their_wire_names() {
 #[test]
 fn hoisted_names_are_checked_for_clashes() {
     let inline = CsilTypeExpression::Group(CsilGroupExpression {
+        compact: false,
         entries: vec![bare_entry("a", builtin("int"))],
     });
     let rules = vec![group_rule("Csil", vec![bare_entry("cbor", inline)])];

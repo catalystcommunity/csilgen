@@ -269,7 +269,11 @@ fn service_class(
                     codec_imports,
                 ));
             }
-            (BidiTransport::Rpc, csilgen_common::CsilServiceDirection::Bidirectional) => {
+            (
+                BidiTransport::Rpc,
+                csilgen_common::CsilServiceDirection::Bidirectional
+                | csilgen_common::CsilServiceDirection::OneWay,
+            ) => {
                 out.push('\n');
                 out.push_str(&rpc_send(
                     spec,
@@ -280,6 +284,9 @@ fn service_class(
                     records,
                     codec_imports,
                 ));
+                if matches!(op.direction, csilgen_common::CsilServiceDirection::OneWay) {
+                    continue;
+                }
                 out.push('\n');
                 out.push_str(&rpc_check(
                     spec,
@@ -595,7 +602,9 @@ fn channel_block(
     // server-pushed and gets no encoder here. Encoders are pure (no I/O), so they
     // stay synchronous in both shapes — only the marker keeps the names distinct.
     for op in &channel_ops {
-        if !common::is_bidirectional(op) {
+        if !common::is_bidirectional(op)
+            && !matches!(op.direction, csilgen_common::CsilServiceDirection::OneWay)
+        {
             continue;
         }
         let camel = common::to_camel(&op.name);

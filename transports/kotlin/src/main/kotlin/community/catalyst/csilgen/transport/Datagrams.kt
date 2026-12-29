@@ -19,9 +19,11 @@ class Datagram(
     // The opaque CBOR(message type) bytes.
     val payload: ByteArray,
 ) {
-    fun encode(): ByteArray {
+    fun encode(max: Int = MAX_DATAGRAM_DEFAULT): ByteArray {
         val arr = CArray(listOf(CUInt(VERSION), CUInt(opOrd), CUInt(seq), tag24(payload)))
-        return encodeValue(arr)
+        val result = encodeValue(arr)
+        if (result.size > max) throw FrameTooLargeException(result.size.toLong(), max)
+        return result
     }
 
     override fun equals(other: Any?): Boolean =
@@ -70,7 +72,7 @@ class CompactDatagram(
     /** Set the epoch byte (and the flags bit that signals its presence). */
     fun withEpoch(epoch: UByte): CompactDatagram = CompactDatagram(opOrd, seq, epoch, body)
 
-    fun encode(): ByteArray {
+    fun encode(max: Int = MAX_DATAGRAM_DEFAULT): ByteArray {
         val flags = if (epoch != null) FLAG_EPOCH else 0
         val seqInt = seq.toInt()
         val head = mutableListOf<Byte>(
@@ -80,7 +82,9 @@ class CompactDatagram(
             (seqInt and 0xFF).toByte(),
         )
         if (epoch != null) head.add(epoch.toByte())
-        return head.toByteArray() + body
+        val result = head.toByteArray() + body
+        if (result.size > max) throw FrameTooLargeException(result.size.toLong(), max)
+        return result
     }
 
     override fun equals(other: Any?): Boolean =

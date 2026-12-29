@@ -15,6 +15,7 @@ fn Shape(comptime T: type, comptime decode: anytype, comptime encode: anytype) t
     };
 }
 
+const Position = Shape(types.Position, codec.decode_Position, codec.encode_Position);
 const Holder = Shape(types.Holder, codec.decode_Holder, codec.encode_Holder);
 const Contact = Shape(types.Contact, codec.decode_Contact, codec.encode_Contact);
 const Output = Shape(types.LookupReadCountsOutput, codec.decode_LookupReadCountsOutput, codec.encode_LookupReadCountsOutput);
@@ -46,7 +47,9 @@ pub fn main() !void {
         const a = arena.allocator();
         const input = try a.alloc(u8, input_hex.len / 2);
         _ = try std.fmt.hexToBytes(input, input_hex);
-        const encoded = if (std.mem.eql(u8, kind, "holder"))
+        const encoded = if (std.mem.eql(u8, kind, "position"))
+            try Position.run(a, input)
+        else if (std.mem.eql(u8, kind, "holder"))
             try Holder.run(a, input)
         else if (std.mem.eql(u8, kind, "contact"))
             try Contact.run(a, input)

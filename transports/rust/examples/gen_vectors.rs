@@ -180,14 +180,14 @@ fn main() {
         "compact_header",
         "A compact fixed-header datagram, no epoch.",
         json!({"profile":"compact-header","op_ord":1,"seq":0x1234,"epoch":Value::Null,"body_hex":"010203"}),
-        &comp.encode(),
+        &comp.encode().unwrap(),
     ));
     let comp_e = CompactDatagram::new(2, 7, vec![9]).with_epoch(4);
     dg.push(entry(
         "compact_header_epoch",
         "A compact fixed-header datagram with an epoch byte.",
         json!({"profile":"compact-header","op_ord":2,"seq":7,"epoch":4,"body_hex":"09"}),
-        &comp_e.encode(),
+        &comp_e.encode().unwrap(),
     ));
     write("datagrams.json", dg);
 }

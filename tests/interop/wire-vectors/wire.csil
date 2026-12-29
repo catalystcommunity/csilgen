@@ -3,6 +3,9 @@ include "contact-extra.csil"
 
 ; A dynamic map must arrive with its keys in canonical order (RFC 8949 section
 ; 4.2.1, bytewise order of the encoded keys), with no key twice.
+@compact
+Position = { longitude: int, ? boost: bool, y: int }
+
 Counts = { * text => int }
 Labels = { * int => text }
 Holder = {

@@ -269,7 +269,10 @@ func TestDatagramVectors(t *testing.T) {
 			if e := optU64(in, "epoch"); e != nil {
 				d = d.WithEpoch(uint8(*e))
 			}
-			bytes := d.Encode()
+			bytes, encodeErr := d.Encode()
+			if encodeErr != nil {
+				t.Fatal(encodeErr)
+			}
 			if got := hex.EncodeToString(bytes); got != vec.Hex {
 				t.Errorf("%s encode mismatch:\n got %s\nwant %s", vec.Name, got, vec.Hex)
 			}

@@ -38,6 +38,7 @@ fn group_rule(name: &str, field: &str, ty: &str) -> CsilRule {
     CsilRule {
         name: name.to_string(),
         rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
             entries: vec![CsilGroupEntry {
                 key: Some(CsilGroupKey::Bare(field.to_string())),
                 value_type: CsilTypeExpression::Builtin(ty.to_string()),

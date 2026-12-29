@@ -14,6 +14,7 @@ func hex(_ b: [UInt8]) -> String {
 // Decodes the input as the shape the kind names and re-encodes it.
 func roundTrip(_ kind: String, _ input: [UInt8]) throws -> [UInt8] {
     switch kind {
+    case "position": return try Position.fromCbor(input).toCbor()
     case "holder": return try Holder.fromCbor(input).toCbor()
     case "contact": return try Contact.fromCbor(input).toCbor()
     case "output": return try LookupReadCountsOutput.fromCbor(input).toCbor()

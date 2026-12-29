@@ -1338,7 +1338,7 @@ fn dart_handler_stub_methods(def: &CsilServiceDefinition, decimal: DecimalMappin
                     ));
                 }
             }
-            CsilServiceDirection::Bidirectional => {
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay => {
                 let in_type = map_type(&op.input_type, &None, dec);
                 out.push_str(&format!(
                     "  @override\n  void {method}({in_type} message) {{\n    print('event {method} $message');\n  }}\n"
@@ -1374,7 +1374,10 @@ fn dart_first_channel_example(
 ) -> Option<DartChannelExample> {
     for (name, def) in dart_sorted_services(spec) {
         for op in &def.operations {
-            if !matches!(op.direction, CsilServiceDirection::Bidirectional) {
+            if !matches!(
+                op.direction,
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+            ) {
                 continue;
             }
             let success = success_type(op.success_output());
@@ -2394,7 +2397,14 @@ impl DartGenerator {
         out.push_str(&self.generate_from_map(&class_name, &named, aliases));
         out.push_str(&self.generate_validate(&named));
         out.push_str(&self.generate_equality(&class_name, &named));
-        out.push_str(&self.generate_cbor(&class_name, &named, records, aliases, unions));
+        out.push_str(&self.generate_cbor(
+            &class_name,
+            &named,
+            group.compact,
+            records,
+            aliases,
+            unions,
+        ));
 
         out.push_str("}\n\n");
         out
@@ -2409,6 +2419,7 @@ impl DartGenerator {
         &self,
         class_name: &str,
         named: &[(String, String, &CsilGroupEntry)],
+        compact: bool,
         records: &std::collections::HashSet<String>,
         aliases: &std::collections::HashMap<String, CsilTypeExpression>,
         unions: &std::collections::HashMap<String, Vec<CsilTypeExpression>>,
@@ -2418,7 +2429,11 @@ impl DartGenerator {
 
         out.push('\n');
         out.push_str("  /// The CBOR-encodable dynamic tree for this record (deep).\n");
-        out.push_str("  Map<String, Object?> toCborValue() {\n");
+        if compact {
+            out.push_str("  List<Object?> toCborValue() {\n");
+        } else {
+            out.push_str("  Map<String, Object?> toCborValue() {\n");
+        }
         out.push_str("    final map = <String, Object?>{};\n");
         for (member, wire, entry) in named {
             if matches!(
@@ -2448,7 +2463,16 @@ impl DartGenerator {
                 out.push_str(&dart_stmt(4, &format!("map[{wire_lit}] = "), &value, ";"));
             }
         }
-        out.push_str("    return map;\n  }\n\n");
+        if compact {
+            let slots = named
+                .iter()
+                .map(|(_, w, _)| format!("map[{}]", dart_string_lit(w)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!("    return <Object?>[{slots}];\n  }}\n\n"));
+        } else {
+            out.push_str("    return map;\n  }\n\n");
+        }
 
         out.push_str("  /// Reconstruct this record from a decoded CBOR dynamic tree.\n");
         out.push_str(&dart_ctor_signature(
@@ -2459,7 +2483,28 @@ impl DartGenerator {
         ));
         // A fieldless record reads nothing, so binding `map` would land as an
         // unused local that `dart analyze` rejects; only bind it when a field uses it.
-        if !named.is_empty() {
+        if compact {
+            out.push_str(&format!("    if (cbor is! List || cbor.length != {}) {{\n      throw FormatException('invalid compact record');\n    }}\n",named.len()));
+            let fields = named
+                .iter()
+                .enumerate()
+                .map(|(i, (_, w, _))| format!("{}: cbor[{i}]", dart_string_lit(w)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let flat = format!("    final map = <String, Object?>{{{fields}}};");
+            if flat.len() <= 80 {
+                out.push_str(&format!("{flat}\n"));
+            } else {
+                out.push_str("    final map = <String, Object?>{\n");
+                for (index, (_, wire, _)) in named.iter().enumerate() {
+                    out.push_str(&format!(
+                        "      {}: cbor[{index}],\n",
+                        dart_string_lit(wire)
+                    ));
+                }
+                out.push_str("    };\n");
+            }
+        } else if !named.is_empty() {
             out.push_str("    final map = cbor as Map;\n");
         }
         let args: Vec<DExpr> = named
@@ -2489,15 +2534,23 @@ impl DartGenerator {
                 }
             })
             .collect();
+        let checked = !self.generate_validate(named).is_empty();
         out.push_str(&dart_stmt(
             4,
-            "return ",
+            if checked {
+                "final decoded = "
+            } else {
+                "return "
+            },
             &DExpr::Call {
                 callee: class_name.to_string(),
                 args,
             },
             ";",
         ));
+        if checked {
+            out.push_str("    decoded.validate();\n    return decoded;\n");
+        }
         out.push_str("  }\n\n");
 
         out.push_str("  /// Encode this record to canonical CSIL CBOR bytes.\n");
@@ -3532,7 +3585,7 @@ impl DartGenerator {
                         ));
                     }
                 }
-                CsilServiceDirection::Bidirectional => {
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay => {
                     let in_type = map_type(&op.input_type, &None, decimal);
                     out.push_str(&dart_signature(
                         2,
@@ -3587,7 +3640,10 @@ impl DartGenerator {
         ));
         out.push_str("  switch (op) {\n");
         for op in &service.operations {
-            if !matches!(op.direction, CsilServiceDirection::Bidirectional) {
+            if !matches!(
+                op.direction,
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+            ) {
                 continue;
             }
             let method = dart_member_name(&op.name);
@@ -3640,7 +3696,10 @@ impl DartGenerator {
         ));
         out.push_str("  switch (op) {\n");
         for op in &service.operations {
-            if !matches!(op.direction, CsilServiceDirection::Bidirectional) {
+            if !matches!(
+                op.direction,
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+            ) {
                 continue;
             }
             let Some(op_id) = op.wire_id else { continue };

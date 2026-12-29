@@ -18,7 +18,7 @@ public sealed record Datagram(ulong OpOrd, ulong Seq, byte[] Payload)
 {
     public static Datagram New(ulong opOrd, ulong seq, byte[] payload) => new(opOrd, seq, payload);
 
-    public byte[] Encode()
+    public byte[] Encode(int max = Datagrams.MaxDatagramDefault)
     {
         var arr = new CborArray(new List<CborValue>
         {
@@ -27,7 +27,9 @@ public sealed record Datagram(ulong OpOrd, ulong Seq, byte[] Payload)
             new CborUint(Seq),
             Conventions.Tag24(Payload),
         });
-        return Cbor.Encode(arr);
+        var result = Cbor.Encode(arr);
+        if (result.Length > max) throw new FrameTooLargeException(result.Length, max);
+        return result;
     }
 
     public static Datagram Decode(ReadOnlySpan<byte> bytes)
@@ -77,7 +79,7 @@ public sealed record CompactDatagram(byte OpOrd, ushort Seq, byte[] Body)
     // WithEpoch sets the epoch byte (and the flags bit that signals its presence).
     public CompactDatagram WithEpoch(byte epoch) => this with { Epoch = epoch };
 
-    public byte[] Encode()
+    public byte[] Encode(int max = Datagrams.MaxDatagramDefault)
     {
         byte flags = Epoch is not null ? FlagEpoch : (byte)0;
         var outBytes = new List<byte>(5 + Body.Length)
@@ -93,7 +95,9 @@ public sealed record CompactDatagram(byte OpOrd, ushort Seq, byte[] Body)
         }
 
         outBytes.AddRange(Body);
-        return outBytes.ToArray();
+        var result = outBytes.ToArray();
+        if (result.Length > max) throw new FrameTooLargeException(result.Length, max);
+        return result;
     }
 
     public static CompactDatagram Decode(ReadOnlySpan<byte> b)

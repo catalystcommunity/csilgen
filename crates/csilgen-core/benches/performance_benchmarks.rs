@@ -233,6 +233,7 @@ fn create_test_spec(num_rules: usize) -> csilgen_core::ast::CsilSpec {
         let rule = Rule {
             name: format!("Type{i}"),
             rule_type: RuleType::TypeDef(TypeExpression::Group(GroupExpression {
+                compact: false,
                 entries: vec![
                     GroupEntry {
                         key: Some(GroupKey::Bare(format!("field{i}"))),

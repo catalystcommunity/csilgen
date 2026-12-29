@@ -62,7 +62,10 @@ fn optional_entry(name: &str, value_type: CsilTypeExpression) -> CsilGroupEntry 
 fn group_rule(name: &str, entries: Vec<CsilGroupEntry>) -> CsilRule {
     CsilRule {
         name: name.to_string(),
-        rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+        rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
+            entries,
+        }),
         position: pos(),
         doc_comments: Vec::new(),
     }

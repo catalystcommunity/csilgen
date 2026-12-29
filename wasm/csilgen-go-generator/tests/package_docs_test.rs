@@ -23,6 +23,7 @@ fn create_test_input_with_package_desc(package_desc: Option<&str>) -> WasmGenera
             rules: vec![CsilRule {
                 name: "User".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("name".to_string())),
                         value_type: CsilTypeExpression::Builtin("text".to_string()),

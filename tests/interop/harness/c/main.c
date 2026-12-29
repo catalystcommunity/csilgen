@@ -471,12 +471,13 @@ static void rpc_handler(void *vctx, const csil_rpc_request *req, csil_rpc_outcom
         csil_rpc_outcome_reply(out, "OptBytes", pb, pn);
     } else if (strcmp(req->op, "validate-constrained") == 0) {
         Constrained v;
-        if (csil_decode_Constrained(req->payload, req->payload_len, &v, &own)) {
+        int decoded = csil_decode_Constrained(req->payload, req->payload_len, &v, &own);
+        if (decoded != 0 && decoded != -2) {
             csil_rpc_outcome_transport(
                 out, csil_status_from_code(CSIL_STATUS_MALFORMED_ENVELOPE_CODE), "decode");
             return;
         }
-        if (Constrained_validate(&v)) {
+        if (decoded == 0) {
             int rc = csil_encode_Constrained(&v, &pb, &pn);
             csil_codec_arena_free(own);
             if (rc) {
@@ -488,7 +489,6 @@ static void rpc_handler(void *vctx, const csil_rpc_request *req, csil_rpc_outcom
             csil_rpc_outcome_reply(out, "Constrained", pb, pn);
         } else {
             /* The typed error arm rides as a status-0 `ServiceError` variant. */
-            csil_codec_arena_free(own);
             ServiceError e;
             e.code = 422;
             e.message = "validation failed";

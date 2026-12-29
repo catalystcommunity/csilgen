@@ -12,6 +12,7 @@ fn simple_input() -> WasmGeneratorInput {
             rules: vec![CsilRule {
                 name: "User".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: Some(CsilGroupKey::Bare("user_name".to_string())),

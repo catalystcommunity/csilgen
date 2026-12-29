@@ -456,7 +456,10 @@ struct RegexHoist<'a> {
     consts: &'a mut Vec<String>,
 }
 
-fn validator_for(rule: &csilgen_common::CsilRule, mapping: DecimalMapping) -> Option<String> {
+pub(crate) fn validator_for(
+    rule: &csilgen_common::CsilRule,
+    mapping: DecimalMapping,
+) -> Option<String> {
     let type_name = common::to_pascal(&rule.name);
     // Prefix hoisted regex consts with the (camelCase) type name so two types
     // sharing a field name never collide at module scope.

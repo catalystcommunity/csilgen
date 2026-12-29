@@ -42,6 +42,7 @@ fn record(name: &str, fields: Vec<(&str, CsilTypeExpression)>) -> CsilRule {
     rule(
         name,
         CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
             entries: fields.into_iter().map(|(k, t)| entry(k, t)).collect(),
         }),
     )
@@ -297,6 +298,7 @@ fn a_hoisted_name_that_clashes_is_renamed() {
             vec![(
                 "request",
                 CsilTypeExpression::Group(CsilGroupExpression {
+                    compact: false,
                     entries: vec![entry("id", builtin("int"))],
                 }),
             )],
@@ -370,6 +372,7 @@ fn text_map(key: &str, value: &str) -> CsilTypeExpression {
 
 fn group(fields: Vec<(&str, &str)>) -> CsilTypeExpression {
     CsilTypeExpression::Group(CsilGroupExpression {
+        compact: false,
         entries: fields
             .into_iter()
             .map(|(k, t)| entry(k, builtin(t)))
@@ -390,6 +393,20 @@ fn codec_passes_shared_wire_vectors() {
         return;
     }
     let rules = vec![
+        rule(
+            "Position",
+            CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: true,
+                entries: vec![
+                    entry("longitude", builtin("int")),
+                    CsilGroupEntry {
+                        occurrence: Some(CsilOccurrence::Optional),
+                        ..entry("boost", builtin("bool"))
+                    },
+                    entry("y", builtin("int")),
+                ],
+            }),
+        ),
         alias("Counts", text_map("text", "int")),
         alias("Labels", text_map("int", "text")),
         record(
@@ -893,4 +910,102 @@ fn main() {
         String::from_utf8_lossy(&run.stderr)
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn validation_precedes_dispatch() {
+    let mut service = service(
+        "Game",
+        vec![
+            ("input", reference("Frame"), builtin("null")),
+            ("nested", reference("Batch"), reference("Batch")),
+            ("rpc", reference("Frame"), builtin("null")),
+        ],
+    );
+    let CsilRuleType::ServiceDef(def) = &mut service.rule_type else {
+        panic!()
+    };
+    def.wire_id = Some(1);
+    for (i, op) in def.operations.iter_mut().enumerate() {
+        op.wire_id = Some(i as u64);
+    }
+    def.operations[0].direction = CsilServiceDirection::OneWay;
+    def.operations[1].direction = CsilServiceDirection::Bidirectional;
+    let frame = record(
+        "Frame",
+        vec![(
+            "move_x",
+            CsilTypeExpression::Constrained {
+                base_type: Box::new(builtin("int")),
+                constraints: vec![
+                    CsilControlOperator::GreaterEqual(CsilLiteralValue::Integer(-100)),
+                    CsilControlOperator::LessEqual(CsilLiteralValue::Integer(100)),
+                ],
+            },
+        )],
+    );
+    let batch = record(
+        "Batch",
+        vec![(
+            "frames",
+            CsilTypeExpression::Array {
+                element_type: Box::new(reference("Frame")),
+                occurrence: Some(CsilOccurrence::ZeroOrMore),
+            },
+        )],
+    );
+    let (warnings, _, files) = generate("rust", vec![frame, batch, service]);
+    assert!(warnings.iter().any(|w| w.contains("Game.rpc")));
+    let dir = std::env::temp_dir().join(format!("csilgen-routing-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for file in files {
+        std::fs::write(dir.join(file.path), file.content).unwrap();
+    }
+    std::fs::write(dir.join("main.rs"),r#"
+#[path="lib.rs"] mod api;
+use api::*;
+use std::cell::Cell;
+struct Handlers;
+impl Game for Handlers {
+    type Context=Cell<usize>;
+    fn input(&self,c:&Self::Context,_:Frame)->Result<(),ServiceError>{c.set(c.get()+1); Ok(())}
+    fn nested(&self,_:&Self::Context,_:Batch)->Result<(),ServiceError>{panic!()}
+    fn rpc(&self,_:&Self::Context,_:Frame)->Result<(),ServiceError>{panic!()}
+}
+fn main(){
+    let c=Cell::new(0);
+    for move_x in [5000,-101] {
+        let frame=Frame{move_x};
+        let bytes=encode_frame(&frame).unwrap();
+        let nested=encode_batch(&Batch{frames:vec![frame]}).unwrap();
+        assert!(decode_frame(&bytes).unwrap_err().validation_message().unwrap().contains("move_x"));
+        for (name,id,payload) in [("input",0,bytes),("nested",1,nested)] {
+            assert!(matches!(route_game_channel(&Handlers,&c,name,&payload),Err(ChannelRouteError::Validation(_))));
+            assert!(matches!(route_game_channel_compact(&Handlers,&c,id,&payload),Err(ChannelRouteError::Validation(_))));
+        }
+    }
+    assert_eq!(c.get(),0);
+    let valid=encode_frame(&Frame{move_x:100}).unwrap();
+    route_game_channel(&Handlers,&c,"input",&valid).unwrap();
+    route_game_channel_compact(&Handlers,&c,0,&valid).unwrap();
+    assert_eq!(c.get(),2);
+}
+"#).unwrap();
+    let build = std::process::Command::new("rustc")
+        .current_dir(&dir)
+        .args(["--edition=2024", "main.rs"])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(
+        std::process::Command::new(dir.join("main"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }

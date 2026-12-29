@@ -19,6 +19,13 @@ pub struct Datagram {
     pub payload: Vec<u8>,
 }
 
+pub(crate) fn check_size(got: usize, max: usize) -> Result<()> {
+    if got > max {
+        return Err(TransportError::FrameTooLarge { got, max });
+    }
+    Ok(())
+}
+
 impl Datagram {
     pub fn new(op_ord: u64, seq: u64, payload: Vec<u8>) -> Self {
         Self {
@@ -29,13 +36,20 @@ impl Datagram {
     }
 
     pub fn encode(&self) -> Result<Vec<u8>> {
+        self.encode_with_limit(MAX_DATAGRAM_DEFAULT)
+    }
+
+    pub fn encode_with_limit(&self, max: usize) -> Result<Vec<u8>> {
+        check_size(self.payload.len(), max)?;
         let arr = Value::Array(vec![
             Value::Integer(VERSION.into()),
             Value::Integer(self.op_ord.into()),
             Value::Integer(self.seq.into()),
             tag24(self.payload.clone()),
         ]);
-        encode_value(&arr)
+        let bytes = encode_value(&arr)?;
+        check_size(bytes.len(), max)?;
+        Ok(bytes)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
@@ -98,7 +112,12 @@ impl CompactDatagram {
         self
     }
 
-    pub fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        self.encode_with_limit(MAX_DATAGRAM_DEFAULT)
+    }
+
+    pub fn encode_with_limit(&self, max: usize) -> Result<Vec<u8>> {
+        check_size(self.body.len() + 4 + usize::from(self.epoch.is_some()), max)?;
         let flags = if self.epoch.is_some() { FLAG_EPOCH } else { 0 };
         let mut out = Vec::with_capacity(5 + self.body.len());
         out.push((COMPACT_VER << 4) | (flags & 0x0f));
@@ -108,7 +127,7 @@ impl CompactDatagram {
             out.push(epoch);
         }
         out.extend_from_slice(&self.body);
-        out
+        Ok(out)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
@@ -196,5 +215,30 @@ impl SeqTracker {
             }
             Some(_) => SeqEvent::LateOrDuplicate,
         }
+    }
+}
+
+#[cfg(test)]
+mod limits {
+    use super::*;
+
+    #[test]
+    fn limits_include_the_complete_header() {
+        for size in [23, 24, 255, 256, 1180] {
+            let d = Datagram::new(256, 65536, vec![0; size]);
+            let bytes = d.encode().unwrap();
+            let n = bytes.len();
+            assert_eq!(d.encode_with_limit(n).unwrap(), bytes);
+            assert!(
+                matches!(d.encode_with_limit(n-1),Err(TransportError::FrameTooLarge{got,max}) if got==n && max==n-1)
+            );
+        }
+        assert!(Datagram::new(1, 1, vec![0; 1200]).encode().is_err());
+        let d = CompactDatagram::new(1, 1, vec![0; 1196]);
+        assert_eq!(d.encode().unwrap().len(), 1200);
+        assert!(d.encode_with_limit(1199).is_err());
+        let epoch = d.with_epoch(0);
+        assert!(epoch.encode().is_err());
+        assert_eq!(epoch.encode_with_limit(1201).unwrap().len(), 1201);
     }
 }

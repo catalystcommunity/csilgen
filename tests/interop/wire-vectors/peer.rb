@@ -6,6 +6,7 @@ def union_round_trip(bytes, decode, encode)
 end
 
 ROUND_TRIP = {
+  "position" => ->(bytes) { Position.from_cbor(bytes).to_cbor },
   "holder" => ->(bytes) { Holder.from_cbor(bytes).to_cbor },
   "contact" => ->(bytes) { union_round_trip(bytes, :dec_union_Contact, :enc_union_Contact) },
   "output" => lambda { |bytes|

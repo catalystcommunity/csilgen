@@ -450,6 +450,7 @@ const CHANNEL_ROUTE_ERROR: &str = r#"#[derive(Debug)]
 pub enum ChannelRouteError {
     UnknownMethod(String),
     UnknownOrdinal(u64),
+    Validation(String),
     Decode(String),
     Handler(ServiceError),
 }
@@ -458,6 +459,7 @@ impl std::fmt::Display for ChannelRouteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnknownMethod(method) => write!(f, "unknown channel {method}"),
+            Self::Validation(message) => write!(f, "invalid channel value: {message}"),
             Self::UnknownOrdinal(op) => write!(f, "unknown channel ordinal {op}"),
             Self::Decode(message) => write!(f, "invalid channel payload: {message}"),
             Self::Handler(error) => write!(f, "channel handler failed: {error:?}"),
@@ -775,6 +777,12 @@ impl std::fmt::Display for CsilCborError {
 
 impl std::error::Error for CsilCborError {}
 
+impl CsilCborError {
+    pub fn validation_message(&self) -> Option<&str> {
+        self.0.strip_prefix("csil validation: ")
+    }
+}
+
 /// A minimal canonical-CBOR value tree: a closed set of variants the generated codec
 /// builds and walks. A map is an ordered list of pairs, so the encoder controls the
 /// wire order of a record's keys explicitly (laid down in canonical order).
@@ -963,7 +971,7 @@ fn cbor_head_is_shortest(b: &[u8], at: usize) -> bool {
 /// become a much larger value, so reserving the full declared length lets a small
 /// frame reserve a large multiple of its size at every nesting level. Past this
 /// bound, the vector grows only as elements are actually read.
-const CSIL_CBOR_PREALLOC_LIMIT: usize = 1024;
+const CSIL_CBOR_PREALLOC_LIMIT: usize = 1;
 
 /// The `len` bytes at `start`, or `None` when the input is shorter. `get` is
 /// used instead of indexing so a bad length can never panic.
@@ -1981,6 +1989,7 @@ struct RustCodeGenerator<'a> {
     decimal_mapping: DecimalMapping,
     /// Set while emitting types when any struct gains a `validate` method, so the
     /// shared `ValidationError` type is injected exactly when it is referenced.
+    validated_records: HashSet<String>,
     needs_validation_error: bool,
     /// Set when emitted validation references `regex`, so the dependency note in
     /// the module root lists it only when actually required.
@@ -2038,6 +2047,7 @@ impl<'a> RustCodeGenerator<'a> {
             warnings: Vec::new(),
             type_definitions: HashSet::new(),
             decimal_mapping: DecimalMapping::Csil,
+            validated_records: HashSet::new(),
             needs_validation_error: false,
             uses_regex: false,
         }
@@ -2506,7 +2516,10 @@ impl<'a> RustCodeGenerator<'a> {
                         entry
                     })
                     .collect();
-                CsilTypeExpression::Tuple(CsilGroupExpression { entries })
+                CsilTypeExpression::Tuple(CsilGroupExpression {
+                    compact: false,
+                    entries,
+                })
             }
             other => other,
         }
@@ -2940,7 +2953,7 @@ impl<'a> RustCodeGenerator<'a> {
                         ));
                     }
                 }
-                CsilServiceDirection::Bidirectional => {
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay => {
                     let is_demo = op_snake == demo_snake;
                     if is_null_input(&op.input_type) {
                         let body = if is_demo {
@@ -4101,6 +4114,17 @@ pub fn resolve_rpc_reply(
         }
 
         let rules = self.spec.rules.clone();
+        for rule in &rules {
+            if let CsilRuleType::ServiceDef(service) = &rule.rule_type {
+                for op in &service.operations {
+                    if matches!(op.direction, CsilServiceDirection::Unidirectional)
+                        && is_null_input(&op.output_type)
+                    {
+                        self.warnings.push(GeneratorWarning {level:WarningLevel::Warning,message:format!("{}.{} is an RPC with a null reply. Channel routers cannot dispatch it.",rule.name,op.name),location:None,suggestion:Some("For a one-way channel message, omit the type after ->.".into())});
+                    }
+                }
+            }
+        }
         let mut route_error = String::from("ChannelRouteError");
         while rules.iter().any(|rule| rule.name == route_error) {
             route_error.insert_str(0, "Generated");
@@ -4111,7 +4135,7 @@ pub fn resolve_rpc_reply(
             body.push_str(&CHANNEL_ROUTE_ERROR.replace("ChannelRouteError", &route_error));
             if !self.record_names().is_empty() {
                 body.push_str(&format!(
-                    "impl From<CsilCborError> for {route_error} {{\n    fn from(error: CsilCborError) -> Self {{\n        Self::Decode(error.0)\n    }}\n}}\n\n"
+                    "impl From<CsilCborError> for {route_error} {{\n    fn from(error: CsilCborError) -> Self {{\n        match error.validation_message() {{\n            Some(message) => Self::Validation(message.to_owned()),\n            None => Self::Decode(error.0),\n        }}\n    }}\n}}\n\n"
                 ));
             }
         }
@@ -5828,7 +5852,32 @@ pub fn resolve_rpc_reply(
             &format!("{value_param}: &{name}"),
             "Result<CsilCborValue, CsilCborError>",
         ));
-        if named.is_empty() {
+        if group.compact {
+            let parts = named
+                .iter()
+                .map(|(member, _, entry)| {
+                    let place = format!("csil_v.{member}");
+                    if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
+                        RustExpr::MatchOpt {
+                            place,
+                            inner: Box::new(self.rust_enc_value(
+                                &entry.value_type,
+                                "csil_t",
+                                true,
+                                records,
+                                aliases,
+                            )),
+                        }
+                    } else {
+                        self.rust_enc_value(&entry.value_type, &place, false, records, aliases)
+                    }
+                })
+                .collect();
+            let value = RustExpr::call("Ok", vec![RustExpr::ArrayVec(parts)]);
+            out.push_str("    ");
+            out.push_str(&Self::render_expr(&value, 4, 4, 0));
+            out.push_str("\n}\n\n");
+        } else if named.is_empty() {
             out.push_str("    Ok(CsilCborValue::Map(Vec::new()))\n}\n\n");
         } else {
             out.push_str(&format!(
@@ -5883,14 +5932,40 @@ pub fn resolve_rpc_reply(
             "csil_root",
             name,
         ));
-        out.push_str("    cbor_check_record(csil_root)?;\n");
-        for (member, wire, entry) in &named {
+        if group.compact {
+            out.push_str(&format!(
+                r#"    let csil_slots = cbor_as_array(csil_root)?;
+    if csil_slots.len() != {} {{
+        return Err(CsilCborError(
+            "csil cbor: wrong compact record length".into(),
+        ));
+    }}
+"#,
+                named.len()
+            ));
+        } else {
+            out.push_str("    cbor_check_record(csil_root)?;\n");
+        }
+        for (index, (member, wire, entry)) in named.iter().enumerate() {
             let wire_lit = format!("{wire:?}");
             // The decoder is bound to a local before being called: a composite field's
             // decoder is a closure, and calling it inline where declared would trip
             // `clippy::redundant_closure_call`. The binding works for the bare accessor
             // path too (a function item assigned then called).
             let dec = self.rust_dec_func(&entry.value_type, records, aliases);
+            if group.compact {
+                out.push_str(&format!(
+                    "    let {member} = {{\n        let csil_field = &csil_slots[{index}];\n"
+                ));
+                out.push_str(&Self::rust_decode_binding(8, &dec));
+                if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
+                    out.push_str("        if matches!(csil_field, CsilCborValue::Null) {\n            None\n        } else {\n            Some(csil_decode(csil_field)?)\n        }\n");
+                } else {
+                    out.push_str("        csil_decode(csil_field)?\n");
+                }
+                out.push_str("    };\n");
+                continue;
+            }
             if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
                 // A missing optional key leaves the field None; a present one decodes.
                 // rustfmt's ladder for an overlong head: first only the brace drops
@@ -5949,7 +6024,31 @@ pub fn resolve_rpc_reply(
             }
         }
         let members: Vec<String> = named.iter().map(|(member, _, _)| member.clone()).collect();
-        out.push_str(&Self::rust_struct_ok(name, &members));
+        if self.validated_records.contains(name) {
+            let fields = members.join(", ");
+            if fields.len() + 4 <= 22 && name.len() + fields.len() + 27 <= 100 {
+                out.push_str(&format!("    let csil_record = {name} {{ {fields} }};"));
+            } else {
+                let extra = name.len() > 75 && name.len() <= 90;
+                let pad = if extra { "    " } else { "" };
+                let sep = if extra { "\n        " } else { " " };
+                out.push_str(&format!("    let csil_record ={sep}{name} {{\n"));
+                for field in &members {
+                    out.push_str(&format!("{pad}        {field},\n"));
+                }
+                out.push_str(&format!("{pad}    }};"));
+            }
+            out.push_str(
+                r#"
+    csil_record
+        .validate()
+        .map_err(|e| CsilCborError(format!("csil validation: {e}")))?;
+    Ok(csil_record)
+"#,
+            );
+        } else {
+            out.push_str(&Self::rust_struct_ok(name, &members));
+        }
         out.push_str("}\n\n");
 
         out.push_str(&Self::public_codec_pair(name));
@@ -6629,12 +6728,20 @@ pub fn resolve_rpc_reply(
                         ));
                     }
                 }
-                CsilServiceDirection::Bidirectional => {
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay => {
                     // Server-side inbound: receive the client's pushed message.
                     // Outbound (Output) is encoded via the generated helper and
                     // pushed by the implementer's connection plumbing — the
                     // generator never owns the wire.
-                    Self::write_op_doc(&mut content, operation, "channel inbound (bidirectional)");
+                    Self::write_op_doc(
+                        &mut content,
+                        operation,
+                        if matches!(operation.direction, CsilServiceDirection::OneWay) {
+                            "one-way channel input"
+                        } else {
+                            "channel inbound (bidirectional)"
+                        },
+                    );
                     // A null inbound payload means there is no message to receive, so
                     // omit the `msg` parameter rather than emit `msg: ()`.
                     if is_null_input(&operation.input_type) {
@@ -6747,7 +6854,12 @@ pub fn resolve_rpc_reply(
         let inbound_ops: Vec<&CsilServiceOperation> = service
             .operations
             .iter()
-            .filter(|op| matches!(op.direction, CsilServiceDirection::Bidirectional))
+            .filter(|op| {
+                matches!(
+                    op.direction,
+                    CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+                )
+            })
             .collect();
         let arms: Vec<String> = inbound_ops
             .iter()
@@ -6826,7 +6938,12 @@ pub fn resolve_rpc_reply(
         let inbound_ops: Vec<&CsilServiceOperation> = service
             .operations
             .iter()
-            .filter(|op| matches!(op.direction, CsilServiceDirection::Bidirectional))
+            .filter(|op| {
+                matches!(
+                    op.direction,
+                    CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+                )
+            })
             .collect();
         let arms: Vec<String> = inbound_ops
             .iter()
@@ -7238,6 +7355,7 @@ pub fn resolve_rpc_reply(
             return None;
         }
 
+        self.validated_records.insert(name.to_owned());
         self.needs_validation_error = true;
 
         let mut out = String::new();
@@ -7950,6 +8068,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "User".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: Some(CsilGroupKey::Bare("name".to_string())),
@@ -8026,6 +8145,7 @@ mod tests {
         let input = create_test_input();
         let mut generator = RustCodeGenerator::new(&input);
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![CsilGroupEntry {
                 key: Some(CsilGroupKey::Bare("type".to_string())),
                 value_type: CsilTypeExpression::Builtin("text".to_string()),
@@ -8131,6 +8251,7 @@ mod tests {
         input.csil_spec.rules = vec![CsilRule {
             name: "UpdateRequest".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("id".to_string())),
@@ -8198,6 +8319,7 @@ mod tests {
         CsilRule {
             name: name.to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![CsilGroupEntry {
                     key: Some(CsilGroupKey::Bare(field.to_string())),
                     value_type: CsilTypeExpression::Builtin(builtin.to_string()),
@@ -8342,7 +8464,10 @@ mod tests {
         };
         let record = |name: &str, entries: Vec<CsilGroupEntry>| CsilRule {
             name: name.to_string(),
-            rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+            rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
+                entries,
+            }),
             position: pos(),
             doc_comments: Vec::new(),
         };
@@ -8863,6 +8988,7 @@ mod tests {
         input.csil_spec.rules.push(CsilRule {
             name: "ServiceError".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![CsilGroupEntry {
                     key: Some(CsilGroupKey::Bare("code".to_string())),
                     value_type: CsilTypeExpression::Builtin("uint".to_string()),
@@ -8908,6 +9034,7 @@ mod tests {
         input.csil_spec.rules.push(CsilRule {
             name: "DeleteResponse".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![CsilGroupEntry {
                     key: Some(CsilGroupKey::Bare("success".to_string())),
                     value_type: CsilTypeExpression::Builtin("bool".to_string()),
@@ -8926,6 +9053,7 @@ mod tests {
         input.csil_spec.rules.push(CsilRule {
             name: "NotificationError".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("code".to_string())),
@@ -9314,6 +9442,7 @@ mod tests {
         input.csil_spec.rules.push(CsilRule {
             name: "CheckResult".to_string(),
             rule_type: CsilRuleType::TypeDef(CsilTypeExpression::Group(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("result".to_string())),
@@ -9374,6 +9503,7 @@ mod tests {
         input.csil_spec.rules.push(CsilRule {
             name: "OtherThing".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![CsilGroupEntry {
                     key: Some(CsilGroupKey::Bare("note".to_string())),
                     value_type: CsilTypeExpression::Builtin("text".to_string()),
@@ -9388,6 +9518,7 @@ mod tests {
         input.csil_spec.rules.push(CsilRule {
             name: "Widget".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     // Plain field, inline mixed choice, optional: `Reference / literal`.
                     CsilGroupEntry {
@@ -9460,6 +9591,7 @@ mod tests {
                     CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("pair".to_string())),
                         value_type: CsilTypeExpression::Tuple(CsilGroupExpression {
+                            compact: false,
                             entries: vec![
                                 CsilGroupEntry {
                                     key: None,
@@ -9611,6 +9743,7 @@ mod tests {
         input.csil_spec.rules = vec![CsilRule {
             name: "Order".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![CsilGroupEntry {
                     key: Some(CsilGroupKey::Bare("status".to_string())),
                     value_type: CsilTypeExpression::Choice(vec![
@@ -9742,6 +9875,7 @@ mod tests {
             CsilRule {
                 name: "g".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("x".to_string())),
                         value_type: CsilTypeExpression::Builtin("int".to_string()),
@@ -9760,6 +9894,7 @@ mod tests {
             CsilRule {
                 name: "r".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: None,
@@ -9811,6 +9946,7 @@ mod tests {
         input.csil_spec.rules = vec![CsilRule {
             name: "HelloRequest".to_string(),
             rule_type: CsilRuleType::TypeDef(CsilTypeExpression::Group(CsilGroupExpression {
+                compact: false,
                 entries: vec![CsilGroupEntry {
                     key: Some(CsilGroupKey::Bare("name".to_string())),
                     value_type: CsilTypeExpression::Builtin("text".to_string()),
@@ -9847,6 +9983,7 @@ mod tests {
         input.csil_spec.rules = vec![CsilRule {
             name: "DomainPublicKey".to_string(),
             rule_type: CsilRuleType::TypeDef(CsilTypeExpression::Group(CsilGroupExpression {
+                compact: false,
                 entries: vec![CsilGroupEntry {
                     key: Some(CsilGroupKey::Bare("key_signature".to_string())),
                     value_type: CsilTypeExpression::Builtin("bytes".to_string()),
@@ -9914,6 +10051,7 @@ mod tests {
         input.csil_spec.rules = vec![CsilRule {
             name: "GuestbookEntry".to_string(),
             rule_type: CsilRuleType::TypeDef(CsilTypeExpression::Group(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("id".to_string())),
@@ -10001,6 +10139,7 @@ mod tests {
         input.csil_spec.rules = vec![CsilRule {
             name: type_name.to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![CsilGroupEntry {
                     key: Some(CsilGroupKey::Bare("field".to_string())),
                     value_type,
@@ -10047,7 +10186,10 @@ mod tests {
     }
 
     fn record(entries: Vec<CsilGroupEntry>) -> CsilTypeExpression {
-        CsilTypeExpression::Group(CsilGroupExpression { entries })
+        CsilTypeExpression::Group(CsilGroupExpression {
+            compact: false,
+            entries,
+        })
     }
 
     fn builtin(name: &str) -> CsilTypeExpression {
@@ -11450,6 +11592,7 @@ fn event_encode_error_is_returned_to_the_caller() {
         input.csil_spec.rules = vec![CsilRule {
             name: "User".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("balance".to_string())),
@@ -11544,6 +11687,7 @@ fn event_encode_error_is_returned_to_the_caller() {
             CsilRule {
                 name: "CheckResult".to_string(),
                 rule_type: CsilRuleType::TypeDef(CsilTypeExpression::Group(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: Some(CsilGroupKey::Bare("result".to_string())),
@@ -11571,6 +11715,7 @@ fn event_encode_error_is_returned_to_the_caller() {
             CsilRule {
                 name: "HelloRequest".to_string(),
                 rule_type: CsilRuleType::TypeDef(CsilTypeExpression::Group(CsilGroupExpression {
+                    compact: false,
                     entries: vec![CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("name".to_string())),
                         value_type: CsilTypeExpression::Builtin("text".to_string()),
@@ -11589,6 +11734,7 @@ fn event_encode_error_is_returned_to_the_caller() {
             CsilRule {
                 name: "GuestbookEntry".to_string(),
                 rule_type: CsilRuleType::TypeDef(CsilTypeExpression::Group(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: Some(CsilGroupKey::Bare("id".to_string())),
@@ -11694,6 +11840,7 @@ fn event_encode_error_is_returned_to_the_caller() {
             CsilRule {
                 name: "Triple".to_string(),
                 rule_type: CsilRuleType::TypeDef(CsilTypeExpression::Tuple(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: None,
@@ -11728,6 +11875,7 @@ fn event_encode_error_is_returned_to_the_caller() {
             CsilRule {
                 name: "Keyed".to_string(),
                 rule_type: CsilRuleType::TypeDef(CsilTypeExpression::Tuple(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: Some(CsilGroupKey::Bare("tag".to_string())),
@@ -11770,6 +11918,7 @@ fn event_encode_error_is_returned_to_the_caller() {
         input.csil_spec.rules = vec![CsilRule {
             name: "Single".to_string(),
             rule_type: CsilRuleType::TypeDef(CsilTypeExpression::Tuple(CsilGroupExpression {
+                compact: false,
                 entries: vec![CsilGroupEntry {
                     key: None,
                     value_type: CsilTypeExpression::Builtin("int".to_string()),
@@ -11796,9 +11945,11 @@ fn event_encode_error_is_returned_to_the_caller() {
         input.csil_spec.rules = vec![CsilRule {
             name: "Pair".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![CsilGroupEntry {
                     key: Some(CsilGroupKey::Bare("coord".to_string())),
                     value_type: CsilTypeExpression::Tuple(CsilGroupExpression {
+                        compact: false,
                         entries: vec![
                             CsilGroupEntry {
                                 key: None,
@@ -11854,6 +12005,7 @@ fn event_encode_error_is_returned_to_the_caller() {
         input.csil_spec.rules = vec![CsilRule {
             name: "ShippingForm".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![CsilGroupEntry {
                     key: Some(CsilGroupKey::Bare("state".to_string())),
                     value_type: CsilTypeExpression::Builtin("text".to_string()),
@@ -12182,6 +12334,7 @@ fn event_encode_error_is_returned_to_the_caller() {
         let task = CsilRule {
             name: "Task".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("uuid".to_string())),
@@ -12265,6 +12418,7 @@ fn event_encode_error_is_returned_to_the_caller() {
         let counts = CsilRule {
             name: "QueueAndStateCounts".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![CsilGroupEntry {
                     key: Some(CsilGroupKey::Bare("count".to_string())),
                     value_type: CsilTypeExpression::Builtin("int".to_string()),
@@ -12306,6 +12460,7 @@ fn event_encode_error_is_returned_to_the_caller() {
         let req = CsilRule {
             name: "SubmitTaskRequest".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("task".to_string())),
@@ -12458,7 +12613,10 @@ fn event_encode_error_is_returned_to_the_caller() {
         );
         input.csil_spec.rules.push(CsilRule {
             name: "EmptyRequest".to_string(),
-            rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries: vec![] }),
+            rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
+                entries: vec![],
+            }),
             position: CsilPosition {
                 line: 1,
                 column: 1,
@@ -12483,6 +12641,7 @@ fn event_encode_error_is_returned_to_the_caller() {
         input.csil_spec.rules.push(CsilRule {
             name: "CheckResult".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("result".to_string())),
@@ -12517,6 +12676,7 @@ fn event_encode_error_is_returned_to_the_caller() {
             input.csil_spec.rules.push(CsilRule {
                 name: name.to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("kind".to_string())),
                         value_type: CsilTypeExpression::Literal(CsilLiteralValue::Text(
@@ -12555,6 +12715,7 @@ fn event_encode_error_is_returned_to_the_caller() {
         input.csil_spec.rules.push(CsilRule {
             name: "SignedLocalRpTicketRedemptionRequest".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("request".to_string())),
@@ -12566,6 +12727,7 @@ fn event_encode_error_is_returned_to_the_caller() {
                     CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("triple".to_string())),
                         value_type: CsilTypeExpression::Tuple(CsilGroupExpression {
+                            compact: false,
                             entries: vec![
                                 CsilGroupEntry {
                                     key: None,
@@ -12607,6 +12769,7 @@ fn event_encode_error_is_returned_to_the_caller() {
         input.csil_spec.rules.push(CsilRule {
             name: "ConstraintProbe".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     // Both instant types pull in the timestamp parser and their codecs,
                     // so their emitted runtime text is held to rustfmt and clippy too.
@@ -12931,6 +13094,7 @@ fn event_encode_error_is_returned_to_the_caller() {
         for rule in &mut server_input.csil_spec.rules {
             if rule.name == "ServiceError" {
                 rule.rule_type = CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: Some(CsilGroupKey::Bare("code".to_string())),
@@ -13089,12 +13253,8 @@ fn event_encode_error_is_returned_to_the_caller() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Compile the generated codec with a counting global allocator and decode a
-    /// hostile 1 MiB frame: 65 nested arrays that each declare every remaining byte
-    /// as an element count. Each declared count passes the remaining-input check, so
-    /// before the reservation clamp each level reserved about 32 MiB before it read
-    /// one element. The peak must stay a small multiple of the frame size. Skips
-    /// cleanly when no cargo toolchain is on PATH.
+    /// Check small datagrams and large frames. Each declared count fits the
+    /// remaining input, so the length check alone cannot bound reservations.
     #[test]
     fn hostile_nested_frame_reservation_is_clamped_through_cargo() {
         let probe = std::process::Command::new("cargo")
@@ -13176,29 +13336,32 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static GLOBAL: Counting = Counting;
 
-fn main() {
-    const FRAME: usize = 1 << 20;
-    const LEVELS: usize = 65;
-    let mut frame = Vec::with_capacity(FRAME);
-    for level in 0..LEVELS {
-        let remaining = (FRAME - (level + 1) * 5) as u32;
-        frame.push(0x9a);
-        frame.extend_from_slice(&remaining.to_be_bytes());
+fn check(size: usize, header: u8, width: u32) {
+    let mut frame = Vec::with_capacity(size);
+    for level in 0..65 {
+        if size <= u16::MAX as usize {
+            let remaining = (size - (level + 1) * 3) as u32;
+            frame.push(header - 1);
+            frame.extend_from_slice(&((remaining / width) as u16).to_be_bytes());
+        } else {
+            let remaining = (size - (level + 1) * 5) as u32;
+            frame.push(header);
+            frame.extend_from_slice(&(remaining / width).to_be_bytes());
+        }
     }
-    frame.resize(FRAME, 0x80);
-
+    frame.resize(size, 0x80);
     let before = LIVE.load(Ordering::SeqCst);
     PEAK.store(before, Ordering::SeqCst);
     let result = decode_task(&frame);
     let reserved = PEAK.load(Ordering::SeqCst) - before;
+    assert!(result.unwrap_err().to_string().contains("nesting limit"));
+    assert!(reserved <= 4 * size, "{size}-byte frame reserved {reserved} bytes");
+}
 
-    if result.is_ok() {
-        eprintln!("FAIL: hostile frame decoded");
-        std::process::exit(1);
-    }
-    if reserved > 4 * FRAME {
-        eprintln!("FAIL: decoding a {FRAME}-byte frame reserved {reserved} bytes");
-        std::process::exit(1);
+fn main() {
+    for size in [1189, 1 << 20] {
+        check(size, 0x9a, 1);
+        check(size, 0xba, 2);
     }
     println!("ok");
 }

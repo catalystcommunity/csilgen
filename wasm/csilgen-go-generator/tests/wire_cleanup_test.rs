@@ -46,7 +46,10 @@ fn rule(name: &str, rule_type: CsilRuleType) -> CsilRule {
 fn record(name: &str, entries: Vec<CsilGroupEntry>) -> CsilRule {
     rule(
         name,
-        CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+        CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
+            entries,
+        }),
     )
 }
 
@@ -290,6 +293,7 @@ fn hoisted_name_that_clashes_is_renamed() {
             vec![entry(
                 "client",
                 CsilTypeExpression::Group(CsilGroupExpression {
+                    compact: false,
                     entries: vec![entry("x", builtin("int"))],
                 }),
             )],

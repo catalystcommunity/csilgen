@@ -177,7 +177,7 @@ func decodeValue(_ b: [UInt8], _ start: Int, _ depth: Int) throws -> (CBORValue,
             throw TransportError.decode("array length exceeds remaining input")
         }
         var items: [CBORValue] = []
-        items.reserveCapacity(Int(min(arg, 1024)))
+        items.reserveCapacity(Int(min(arg, 1)))
         var cursor = off
         var i: UInt64 = 0
         while i < arg {
@@ -192,7 +192,7 @@ func decodeValue(_ b: [UInt8], _ start: Int, _ depth: Int) throws -> (CBORValue,
             throw TransportError.decode("map length exceeds remaining input")
         }
         var entries: [CBOREntry] = []
-        entries.reserveCapacity(Int(min(arg, 1024)))
+        entries.reserveCapacity(Int(min(arg, 1)))
         var cursor = off
         var i: UInt64 = 0
         while i < arg {

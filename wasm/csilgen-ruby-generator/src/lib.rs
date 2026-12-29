@@ -1034,7 +1034,10 @@ fn first_channel_example(spec: &CsilSpecSerialized) -> Option<ChannelExample> {
             continue;
         };
         for op in &service.operations {
-            if !matches!(op.direction, CsilServiceDirection::Bidirectional) {
+            if !matches!(
+                op.direction,
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+            ) {
                 continue;
             }
             let success = success_type(op.success_output());
@@ -2747,7 +2750,15 @@ fn emit_record_codec(
             out.push_str(&format!("    csil_map[\"{field}\"] = {node}\n"));
         }
     }
-    out.push_str("    csil_map\n");
+    let keys = in_order
+        .iter()
+        .map(|e| field_name(e.key.as_ref().unwrap()))
+        .collect::<Vec<_>>();
+    if group.compact {
+        out.push_str(&format!("    csil_map.values_at(*{keys:?})\n"));
+    } else {
+        out.push_str("    csil_map\n");
+    }
     out.push_str("  end\n\n");
 
     out.push_str("  def self.from_cbor(bytes)\n");
@@ -2755,7 +2766,16 @@ fn emit_record_codec(
     out.push_str("  end\n\n");
 
     out.push_str("  def self.csil_from_tree(node)\n");
-    out.push_str(&format!("    CsilCbor.record_map(node, {class:?})\n"));
+    if group.compact {
+        out.push_str(&format!("    raise ArgumentError, 'invalid compact record' unless node.is_a?(Array) && node.length == {}\n    node = {keys:?}.zip(node).to_h\n",keys.len()));
+        for (entry, key) in in_order.iter().zip(keys) {
+            if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
+                out.push_str(&format!("    node.delete({key:?}) if node[{key:?}].nil?\n"));
+            }
+        }
+    } else {
+        out.push_str(&format!("    CsilCbor.record_map(node, {class:?})\n"));
+    }
     if in_order.is_empty() {
         out.push_str("    new\n");
     } else {
@@ -2780,7 +2800,11 @@ fn emit_record_codec(
             .collect();
         out.push_str(&parts.join(",\n"));
         out.push('\n');
-        out.push_str("    )\n");
+        if in_order.iter().any(|e| entry_has_check(e)) {
+            out.push_str("    ).tap(&:validate)\n");
+        } else {
+            out.push_str("    )\n");
+        }
     }
     out.push_str("  end\n");
     out.push_str("end\n\n");
@@ -3746,7 +3770,9 @@ fn emit_handlers_class(name: &str, service: &CsilServiceDefinition) -> String {
         .filter(|op| {
             matches!(
                 op.direction,
-                CsilServiceDirection::Unidirectional | CsilServiceDirection::Bidirectional
+                CsilServiceDirection::Unidirectional
+                    | CsilServiceDirection::Bidirectional
+                    | CsilServiceDirection::OneWay
             )
         })
         .collect();
@@ -3762,7 +3788,9 @@ fn emit_handlers_class(name: &str, service: &CsilServiceDefinition) -> String {
             let has_input = !op_input_is_null(&op.input_type);
             let param = match (has_input, &op.direction) {
                 (false, _) => String::new(),
-                (true, CsilServiceDirection::Bidirectional) => "(msg)".to_string(),
+                (true, CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay) => {
+                    "(msg)".to_string()
+                }
                 (true, _) => "(req)".to_string(),
             };
             if op.doc_comments.is_empty() {
@@ -3806,7 +3834,12 @@ fn emit_router_module(name: &str, service: &CsilServiceDefinition) -> String {
     let bidi: Vec<&CsilServiceOperation> = service
         .operations
         .iter()
-        .filter(|op| matches!(op.direction, CsilServiceDirection::Bidirectional))
+        .filter(|op| {
+            matches!(
+                op.direction,
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+            )
+        })
         .collect();
 
     // Verbose router: dispatch one inbound frame by its wire method name.
@@ -3982,6 +4015,7 @@ mod tests {
 
     fn task_group() -> CsilGroupExpression {
         CsilGroupExpression {
+            compact: false,
             entries: vec![
                 bare("uuid", builtin("text")),
                 bare("current_state", builtin("text")),
@@ -4016,6 +4050,7 @@ mod tests {
     #[test]
     fn optional_bytes_encodes_on_presence_not_emptiness() {
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 bare("id", builtin("text")),
                 opt("payload", builtin("bytes")),
@@ -4084,6 +4119,7 @@ mod tests {
         // bare inside an instance method, so its encode reference is `self.when`; the
         // CBOR map key stays the verbatim field name.
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![bare("when", builtin("timestamp"))],
         };
         let records = std::collections::HashSet::new();
@@ -4103,6 +4139,7 @@ mod tests {
         // member is escaped to `object_id_`; the CBOR wire key stays the verbatim
         // "object_id" field name at every reference site.
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![bare("object_id", builtin("text"))],
         };
         let records = std::collections::HashSet::new();
@@ -4142,6 +4179,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "Relation".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![bare("object_id", builtin("text"))],
                 }),
                 position: pos(),
@@ -4153,6 +4191,7 @@ mod tests {
             declared_names: Default::default(),
         };
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![bare("object_id", builtin("text"))],
         };
         let literal = record_literal(&spec, "Relation", &group);
@@ -4177,6 +4216,7 @@ mod tests {
                 CsilRule {
                     name: "Holder".to_string(),
                     rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                        compact: false,
                         entries: vec![bare(
                             "who",
                             CsilTypeExpression::Reference("IdOrName".to_string()),
@@ -4220,6 +4260,7 @@ mod tests {
                 CsilRule {
                     name: "Holder".to_string(),
                     rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                        compact: false,
                         entries: vec![bare(
                             "color",
                             CsilTypeExpression::Reference("Color".to_string()),
@@ -4409,6 +4450,7 @@ mod tests {
         let user = CsilRule {
             name: "user".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare("name", builtin("text")), bare("id", builtin("int"))],
             }),
             position: CsilPosition {
@@ -4473,6 +4515,7 @@ mod tests {
         let watch_request = CsilRule {
             name: "watch_request".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare("uuid", builtin("text"))],
             }),
             position: CsilPosition {
@@ -4485,6 +4528,7 @@ mod tests {
         let status_update = CsilRule {
             name: "status_update".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare("state", builtin("text"))],
             }),
             position: CsilPosition {
@@ -4646,6 +4690,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "user".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![bare("name", builtin("text"))],
                 }),
                 position: CsilPosition {

@@ -7,6 +7,7 @@ class Peer
         var value = Cbor.Decode(input);
         return kind switch
         {
+            "position" => Cbor.Encode(Codec.PositionToCborValue(Codec.PositionFromCborValue(value))),
             "holder" => Cbor.Encode(Codec.HolderToCborValue(Codec.HolderFromCborValue(value))),
             "contact" => Cbor.Encode(Codec.ContactToCborValue(Codec.ContactFromCborValue(value))),
             "output" => Cbor.Encode(Codec.LookupReadCountsOutputToCborValue(

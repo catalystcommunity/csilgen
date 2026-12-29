@@ -1165,10 +1165,12 @@ fn first_channel_example(
         let CsilRuleType::ServiceDef(service) = &rule.rule_type else {
             continue;
         };
-        let chan = service
-            .operations
-            .iter()
-            .find(|op| matches!(op.direction, CsilServiceDirection::Bidirectional))?;
+        let chan = service.operations.iter().find(|op| {
+            matches!(
+                op.direction,
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+            )
+        })?;
         if !is_record_ref(&chan.input_type, records) || !is_record_ref(&chan.output_type, records) {
             continue;
         }
@@ -1214,7 +1216,7 @@ fn csharp_handler_stubs(service: &CsilServiceDefinition, config: &CsharpConfig) 
                     ));
                 }
             }
-            CsilServiceDirection::Bidirectional => {
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay => {
                 let input = map_csil_type(&op.input_type, config);
                 out.push_str(&format!(
                     "        public void {method}({input} message) => System.Console.WriteLine($\"event {method}\");\n"
@@ -2428,33 +2430,61 @@ fn emit_record_codec(
     out.push_str(&format!(
         "    public static CborValue {type_name}ToCborValue({type_name} value)\n    {{\n"
     ));
-    out.push_str("        var csilEntries = new System.Collections.Generic.List<(CborValue, CborValue)>();\n");
-    for (index, (prop, wire, entry)) in canonical.iter().enumerate() {
-        let wire_lit = csharp_escape(wire);
-        if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
-            // An absent optional is omitted from the map entirely (wire contract). The
-            // unwrapped non-null binding is named per-field: a C# `is { }` pattern variable
-            // leaks into the enclosing method scope, so a shared name would both collide
-            // (CS0128) and force every optional through the first field's type (CS1503).
-            let bind = format!("csilV{index}");
-            let enc = csharp_enc_value(&entry.value_type, &bind, records, aliases, choices);
-            out.push_str(&format!(
+    if group.compact {
+        out.push_str("        var slots = new System.Collections.Generic.List<CborValue>();\n");
+        for (index, (prop, _, entry)) in named.iter().enumerate() {
+            let slot = if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
+                let enc = csharp_enc_value(
+                    &entry.value_type,
+                    &format!("csilV{index}"),
+                    records,
+                    aliases,
+                    choices,
+                );
+                format!(
+                    "value.{prop} is {{ }} csilV{index} ? (CborValue){enc} : new CborValue.Null()"
+                )
+            } else {
+                csharp_enc_value(
+                    &entry.value_type,
+                    &format!("value.{prop}"),
+                    records,
+                    aliases,
+                    choices,
+                )
+            };
+            out.push_str(&format!("        slots.Add({slot});\n"));
+        }
+        out.push_str("        return new CborValue.Array(slots);\n    }\n\n");
+    } else {
+        out.push_str("        var csilEntries = new System.Collections.Generic.List<(CborValue, CborValue)>();\n");
+        for (index, (prop, wire, entry)) in canonical.iter().enumerate() {
+            let wire_lit = csharp_escape(wire);
+            if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
+                // An absent optional is omitted from the map entirely (wire contract). The
+                // unwrapped non-null binding is named per-field: a C# `is { }` pattern variable
+                // leaks into the enclosing method scope, so a shared name would both collide
+                // (CS0128) and force every optional through the first field's type (CS1503).
+                let bind = format!("csilV{index}");
+                let enc = csharp_enc_value(&entry.value_type, &bind, records, aliases, choices);
+                out.push_str(&format!(
                 "        if (value.{prop} is {{ }} {bind})\n        {{\n            csilEntries.Add((new CborValue.Text(\"{wire_lit}\"), {enc}));\n        }}\n"
             ));
-        } else {
-            let enc = csharp_enc_value(
-                &entry.value_type,
-                &format!("value.{prop}"),
-                records,
-                aliases,
-                choices,
-            );
-            out.push_str(&format!(
-                "        csilEntries.Add((new CborValue.Text(\"{wire_lit}\"), {enc}));\n"
-            ));
+            } else {
+                let enc = csharp_enc_value(
+                    &entry.value_type,
+                    &format!("value.{prop}"),
+                    records,
+                    aliases,
+                    choices,
+                );
+                out.push_str(&format!(
+                    "        csilEntries.Add((new CborValue.Text(\"{wire_lit}\"), {enc}));\n"
+                ));
+            }
         }
+        out.push_str("        return new CborValue.Map(csilEntries);\n    }\n\n");
     }
-    out.push_str("        return new CborValue.Map(csilEntries);\n    }\n\n");
 
     out.push_str(&format!(
         "    /// <summary>Reconstruct a {type_name} from a decoded CBOR value tree.</summary>\n"
@@ -2462,7 +2492,23 @@ fn emit_record_codec(
     out.push_str(&format!(
         "    public static {type_name} {type_name}FromCborValue(CborValue value)\n    {{\n"
     ));
+    if group.compact {
+        out.push_str(&format!("        var slots = Cbor.AsArray(value);\n        if (slots.Count != {}) throw new CborException(\"invalid compact record\");\n",named.len()));
+    }
     for (index, (_, wire, entry)) in named.iter().enumerate() {
+        if group.compact {
+            let slot = format!("slots[{index}]");
+            let dec = csharp_dec_value(&entry.value_type, &slot, records, aliases, choices);
+            if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
+                let ty = csharp_nullable(&map_csil_type(&entry.value_type, &codec_config()));
+                out.push_str(&format!(
+                    "        {ty} csilField{index} = {slot} is CborValue.Null ? null : {dec};\n"
+                ));
+            } else {
+                out.push_str(&format!("        var csilField{index} = {dec};\n"));
+            }
+            continue;
+        }
         let wire_lit = csharp_escape(wire);
         if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
             let nullable = csharp_nullable(&map_csil_type(&entry.value_type, &codec_config()));
@@ -2487,11 +2533,23 @@ fn emit_record_codec(
             out.push_str(&format!("        var csilField{index} = {dec};\n"));
         }
     }
-    out.push_str(&format!("        return new {type_name}\n        {{\n"));
+    let checked = group.entries.iter().any(entry_has_check);
+    let prefix = if checked {
+        "var recordValue ="
+    } else {
+        "return"
+    };
+    out.push_str(&format!("        {prefix} new {type_name}\n        {{\n"));
     for (index, (prop, _, _)) in named.iter().enumerate() {
         out.push_str(&format!("            {prop} = csilField{index},\n"));
     }
-    out.push_str("        };\n    }\n\n");
+    if checked {
+        out.push_str(
+            "        };\n        recordValue.Validate();\n        return recordValue;\n    }\n\n",
+        );
+    } else {
+        out.push_str("        };\n    }\n\n");
+    }
     out
 }
 
@@ -2987,7 +3045,7 @@ fn emit_service_interface(
                     }
                 }
             }
-            CsilServiceDirection::Bidirectional => {
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay => {
                 // Fire-and-forget inbound: the host's plumbing pulls a frame and hands
                 // it to the channel router, which decodes and dispatches here.
                 let input = map_csil_type(&operation.input_type, config);
@@ -3049,7 +3107,10 @@ fn emit_channel_router(
     ));
     body.push_str("        switch (method)\n        {\n");
     for operation in &service.operations {
-        if !matches!(operation.direction, CsilServiceDirection::Bidirectional) {
+        if !matches!(
+            operation.direction,
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+        ) {
             continue;
         }
         let method = pascal_ident(&operation.name);
@@ -3078,7 +3139,10 @@ fn emit_channel_router(
         ));
         body.push_str("        switch (op)\n        {\n");
         for operation in &service.operations {
-            if !matches!(operation.direction, CsilServiceDirection::Bidirectional) {
+            if !matches!(
+                operation.direction,
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+            ) {
                 continue;
             }
             let Some(op_id) = operation.wire_id else {
@@ -3682,6 +3746,7 @@ fn expand_aliases(
             constraints: constraints.clone(),
         },
         CsilTypeExpression::Tuple(group) => CsilTypeExpression::Tuple(CsilGroupExpression {
+            compact: false,
             entries: group
                 .entries
                 .iter()
@@ -4324,7 +4389,7 @@ public static partial class Cbor
     // them. The declared length is checked against the remaining input, but one input
     // byte can become a much larger value, so reserving the full declared length lets a
     // small frame reserve a large multiple of its size at every nesting level.
-    const int PreallocLimit = 1024;
+    const int PreallocLimit = 1;
 
     static CborValue Dec(byte[] b, ref int csilPos, int csilDepth)
     {
@@ -5018,7 +5083,10 @@ mod tests {
         };
         let group_rule = |name: &str, entries: Vec<CsilGroupEntry>| CsilRule {
             name: name.to_string(),
-            rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+            rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
+                entries,
+            }),
             position: pos(),
             doc_comments: Vec::new(),
         };
@@ -5167,7 +5235,10 @@ mod tests {
         };
         let group_rule = |name: &str, entries: Vec<CsilGroupEntry>| CsilRule {
             name: name.to_string(),
-            rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+            rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
+                entries,
+            }),
             position: pos(),
             doc_comments: Vec::new(),
         };
@@ -5304,6 +5375,7 @@ mod tests {
 
     fn code_record() -> CsilRuleType {
         CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
             entries: vec![bare_entry(
                 "code",
                 CsilTypeExpression::Builtin("uint".to_string()),
@@ -5390,6 +5462,7 @@ mod tests {
         let msg = CsilRule {
             name: "ChatMessage".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare_entry("body", text())],
             }),
             position: pos(),
@@ -5527,6 +5600,7 @@ mod tests {
         let item = CsilRule {
             name: "Item".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     bare_entry("color", CsilTypeExpression::Reference("Color".to_string())),
                     bare_entry("level", CsilTypeExpression::Reference("Level".to_string())),
@@ -5694,6 +5768,7 @@ System.Console.WriteLine("ok");
         let item = CsilRule {
             name: "Item".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare_entry(
                     "status",
                     CsilTypeExpression::Reference("Status".to_string()),
@@ -5845,7 +5920,10 @@ System.Console.WriteLine("ok");
         };
         let group_rule = |name: &str, entries: Vec<CsilGroupEntry>| CsilRule {
             name: name.to_string(),
-            rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+            rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
+                entries,
+            }),
             position: pos(),
             doc_comments: Vec::new(),
         };
@@ -6172,7 +6250,10 @@ System.Console.WriteLine("ok");
         };
         let group_rule = |name: &str, entries: Vec<CsilGroupEntry>| CsilRule {
             name: name.to_string(),
-            rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+            rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
+                entries,
+            }),
             position: pos(),
             doc_comments: Vec::new(),
         };
@@ -6431,6 +6512,7 @@ System.Console.WriteLine("ok");
         // Differing types prove the binding is typed per-field: the `bytes` optional must
         // bind a `byte[]`, not the `string` an earlier optional would have pinned.
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 bare_entry("id", text()),
                 opt("note", text()),
@@ -6489,6 +6571,7 @@ System.Console.WriteLine("ok");
         let relation = CsilRule {
             name: "Relation".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     relation_field,
                     bare_entry(
@@ -6512,6 +6595,7 @@ System.Console.WriteLine("ok");
         let err = CsilRule {
             name: "ServiceError".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     bare_entry("code", CsilTypeExpression::Builtin("int".to_string())),
                     bare_entry("message", text()),
@@ -6587,6 +6671,7 @@ System.Console.WriteLine("ok");
         let rule = CsilRule {
             name: "UpdateRequest".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     bare_entry("id", CsilTypeExpression::Builtin("text".to_string())),
                     payload,
@@ -6723,6 +6808,7 @@ System.Console.WriteLine("ok");
         let widget = CsilRule {
             name: "Widget".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     optional_entry(
                         "label",
@@ -6906,6 +6992,7 @@ System.Console.WriteLine("ok");
         let bag = CsilRule {
             name: "Bag".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     bare_entry("color", CsilTypeExpression::Reference("Color".to_string())),
                     bare_entry(
@@ -6916,6 +7003,7 @@ System.Console.WriteLine("ok");
                     bare_entry(
                         "pair",
                         CsilTypeExpression::Tuple(CsilGroupExpression {
+                            compact: false,
                             entries: vec![
                                 positional(text(), false),
                                 positional(CsilTypeExpression::Builtin("int".to_string()), true),
@@ -7330,6 +7418,7 @@ System.Console.WriteLine("ok");
         input.csil_spec.rules = vec![CsilRule {
             name: "Moment".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare_entry("at", at)],
             }),
             position: CsilPosition {
@@ -7424,6 +7513,7 @@ System.Console.WriteLine("ok");
         input.csil_spec.rules = vec![CsilRule {
             name: "Stamp".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare_entry(
                     "at",
                     CsilTypeExpression::Builtin("timestamp".to_string()),
@@ -7941,7 +8031,10 @@ internal sealed class SyncLoopback : ICsilTransport
         };
         let group_rule = |name: &str, entries: Vec<CsilGroupEntry>| CsilRule {
             name: name.to_string(),
-            rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+            rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
+                entries,
+            }),
             position: pos(),
             doc_comments: Vec::new(),
         };
@@ -8013,6 +8106,7 @@ internal sealed class SyncLoopback : ICsilTransport
                 bare_entry(
                     "coord",
                     CsilTypeExpression::Tuple(CsilGroupExpression {
+                        compact: false,
                         entries: vec![
                             tuple_slot(int()),
                             tuple_slot(CsilTypeExpression::Choice(vec![
@@ -8027,6 +8121,7 @@ internal sealed class SyncLoopback : ICsilTransport
                 bare_entry(
                     "nested",
                     CsilTypeExpression::Group(CsilGroupExpression {
+                        compact: false,
                         entries: vec![bare_entry(
                             "kind",
                             CsilTypeExpression::Choice(vec![
@@ -8161,6 +8256,7 @@ internal sealed class SyncLoopback : ICsilTransport
         let user_data = CsilRule {
             name: "UserData".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare_entry(
                     "value",
                     CsilTypeExpression::Builtin("text".to_string()),
@@ -8172,6 +8268,7 @@ internal sealed class SyncLoopback : ICsilTransport
         let user = CsilRule {
             name: "User".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare_entry(
                     "data",
                     CsilTypeExpression::Choice(vec![
@@ -8429,6 +8526,7 @@ internal static class Program
         named_rule(
             name,
             CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: fields
                     .iter()
                     .map(|(key, ty)| {
@@ -8684,6 +8782,7 @@ internal static class Program
     #[test]
     fn synthesized_rule_that_clashes_is_renamed() {
         let inline = CsilTypeExpression::Group(CsilGroupExpression {
+            compact: false,
             entries: vec![bare_entry(
                 "why",
                 CsilTypeExpression::Builtin("text".into()),
@@ -8694,6 +8793,7 @@ internal static class Program
             named_rule(
                 "Err",
                 CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![bare_entry("refusal", inline)],
                 }),
             ),

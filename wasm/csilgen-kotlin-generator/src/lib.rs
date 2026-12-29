@@ -1112,7 +1112,10 @@ fn first_channel_example(input: &WasmGeneratorInput) -> Option<ChannelExample> {
             continue;
         };
         for op in &def.operations {
-            if !matches!(op.direction, CsilServiceDirection::Bidirectional) {
+            if !matches!(
+                op.direction,
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+            ) {
                 continue;
             }
             let success = success_type(op.success_output());
@@ -1839,7 +1842,7 @@ fn emit_service_interface(body: &mut String, name: &str, service: &CsilServiceDe
                     ));
                 }
             }
-            CsilServiceDirection::Bidirectional => {
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay => {
                 let input_type = map_csil_type_to_kotlin(&operation.input_type, &None);
                 // Fire-and-forget inbound: the host's plumbing pulls a frame off the
                 // wire and hands it to the router, which decodes and dispatches here.
@@ -1885,7 +1888,10 @@ fn emit_channel_router(body: &mut String, name: &str, service: &CsilServiceDefin
     ));
     body.push_str("    when (op) {\n");
     for operation in &service.operations {
-        if !matches!(operation.direction, CsilServiceDirection::Bidirectional) {
+        if !matches!(
+            operation.direction,
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+        ) {
             continue;
         }
         let method = kotlin_method_name(&operation.name);
@@ -1920,7 +1926,10 @@ fn emit_channel_router_compact(body: &mut String, name: &str, service: &CsilServ
     ));
     body.push_str("    when (op) {\n");
     for operation in &service.operations {
-        if !matches!(operation.direction, CsilServiceDirection::Bidirectional) {
+        if !matches!(
+            operation.direction,
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+        ) {
             continue;
         }
         let Some(op_id) = operation.wire_id else {
@@ -2653,23 +2662,37 @@ fn emit_struct_codec(
         "/** The CBOR value tree for a {type_name} (deep, canonical key order). */\n"
     ));
     body.push_str(&format!("fun {type_name}.toCborValue(): CborValue {{\n"));
-    body.push_str("    val csilEntries = ArrayList<Pair<CborValue, CborValue>>()\n");
-    for (prop, wire, entry) in &canonical {
-        let wire_lit = kotlin_escape(wire);
-        if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
-            let enc = kotlin_enc_value(&entry.value_type, "csilV", records, aliases);
-            body.push_str(&format!(
+    if group.compact {
+        body.push_str("    val slots = ArrayList<CborValue>()\n");
+        for (prop, _, entry) in &named {
+            let slot = if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
+                let enc = kotlin_enc_value(&entry.value_type, "csilV", records, aliases);
+                format!("this.{prop}?.let {{ csilV -> {enc} }} ?: CborValue.CNull")
+            } else {
+                kotlin_enc_value(&entry.value_type, &format!("this.{prop}"), records, aliases)
+            };
+            body.push_str(&format!("    slots.add({slot})\n"));
+        }
+        body.push_str("    return CborValue.CArray(slots)\n}\n\n");
+    } else {
+        body.push_str("    val csilEntries = ArrayList<Pair<CborValue, CborValue>>()\n");
+        for (prop, wire, entry) in &canonical {
+            let wire_lit = kotlin_escape(wire);
+            if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
+                let enc = kotlin_enc_value(&entry.value_type, "csilV", records, aliases);
+                body.push_str(&format!(
                 "    this.{prop}?.let {{ csilV -> csilEntries.add(CborValue.CText(\"{wire_lit}\") to {enc}) }}\n"
             ));
-        } else {
-            let enc =
-                kotlin_enc_value(&entry.value_type, &format!("this.{prop}"), records, aliases);
-            body.push_str(&format!(
-                "    csilEntries.add(CborValue.CText(\"{wire_lit}\") to {enc})\n"
-            ));
+            } else {
+                let enc =
+                    kotlin_enc_value(&entry.value_type, &format!("this.{prop}"), records, aliases);
+                body.push_str(&format!(
+                    "    csilEntries.add(CborValue.CText(\"{wire_lit}\") to {enc})\n"
+                ));
+            }
         }
+        body.push_str("    return CborValue.CMap(csilEntries)\n}\n\n");
     }
-    body.push_str("    return CborValue.CMap(csilEntries)\n}\n\n");
 
     body.push_str(&format!(
         "/** Encode a {type_name} to canonical CSIL CBOR bytes. */\n"
@@ -2685,7 +2708,22 @@ fn emit_struct_codec(
         "fun {decoder}FromCborValue(cbor: CborValue): {type_name} {{\n"
     ));
     let mut init_args: Vec<String> = Vec::new();
-    for (prop, wire, entry) in &named {
+    if group.compact {
+        body.push_str(&format!("    val csilSlots = CsilCbor.asArray(cbor)\n    if (csilSlots.size != {}) throw CborError(\"invalid compact record\")\n",named.len()));
+    }
+    for (index, (prop, wire, entry)) in named.iter().enumerate() {
+        if group.compact {
+            let slot = format!("csilSlots[{index}]");
+            let dec = kotlin_dec_value(&entry.value_type, &slot, records, aliases);
+            let value = if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
+                format!("if ({slot} == CborValue.CNull) null else {dec}")
+            } else {
+                dec
+            };
+            body.push_str(&format!("    val {prop} = {value}\n"));
+            init_args.push(format!("{prop} = {prop}"));
+            continue;
+        }
         let wire_lit = kotlin_escape(wire);
         if matches!(entry.occurrence, Some(CsilOccurrence::Optional)) {
             let dec = kotlin_dec_value(&entry.value_type, "csilV", records, aliases);
@@ -2703,8 +2741,13 @@ fn emit_struct_codec(
         }
         init_args.push(format!("{prop} = {prop}"));
     }
+    let check = if group.entries.iter().any(entry_has_check) {
+        ".also { it.validate() }"
+    } else {
+        ""
+    };
     body.push_str(&format!(
-        "    return {type_name}({})\n}}\n\n",
+        "    return {type_name}({}){check}\n}}\n\n",
         init_args.join(", ")
     ));
 
@@ -3098,7 +3141,7 @@ object CsilCbor {
     // them. The declared length is checked against the remaining input, but one input
     // byte can become a much larger value, so reserving the full declared length lets a
     // small frame reserve a large multiple of its size at every nesting level.
-    private const val PREALLOC_LIMIT = 1024
+    private const val PREALLOC_LIMIT = 1
 
     private fun dec(cur: Cursor, depth: Int): CborValue {
         if (depth > 64) throw CborError("CBOR nesting limit exceeded")
@@ -4412,6 +4455,7 @@ mod tests {
     #[test]
     fn optional_bytes_encodes_on_presence_not_emptiness() {
         let record = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 entry("id", CsilTypeExpression::Builtin("text".to_string()), None),
                 entry(
@@ -4492,6 +4536,7 @@ mod tests {
             constraints: vec![CsilControlOperator::Default(CsilLiteralValue::Integer(2))],
         };
         let record = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 entry("opt_tone", color(), Some(CsilOccurrence::Optional)),
                 entry("req_tone", color(), None),
@@ -4543,6 +4588,7 @@ mod tests {
     #[test]
     fn data_class_camel_fields_and_nullable_optional() {
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 entry("user_name", builtin("text"), None),
                 entry(
@@ -4569,6 +4615,7 @@ mod tests {
     #[test]
     fn byte_array_gets_content_equality() {
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 entry("blob", builtin("bytes"), None),
                 entry("sig", builtin("bytes"), Some(CsilOccurrence::Optional)),
@@ -4595,6 +4642,7 @@ mod tests {
     #[test]
     fn type_mapping_covers_builtins_and_containers() {
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 entry("a", builtin("uint"), None),
                 entry("b", builtin("float"), None),
@@ -4656,9 +4704,11 @@ mod tests {
     #[test]
     fn group_choice_is_sealed_interface_of_records() {
         let g1 = CsilGroupExpression {
+            compact: false,
             entries: vec![entry("x", builtin("int"), None)],
         };
         let g2 = CsilGroupExpression {
+            compact: false,
             entries: vec![entry("y", builtin("text"), None)],
         };
         let out = process_generation(spec(
@@ -4695,6 +4745,7 @@ mod tests {
         let holder = rule(
             "Holder",
             CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![entry("grade", reference("Grade"), None)],
             }),
         );
@@ -4736,6 +4787,7 @@ mod tests {
         let holder = rule(
             "Holder",
             CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![entry("flexible", reference("Flexible"), None)],
             }),
         );
@@ -4766,6 +4818,7 @@ mod tests {
         let holder = rule(
             "Holder",
             CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![CsilGroupEntry {
                     key: Some(CsilGroupKey::Bare("grade".to_string())),
                     value_type: CsilTypeExpression::Constrained {
@@ -4800,6 +4853,7 @@ mod tests {
         let user_data = rule(
             "UserData",
             CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![entry("value", builtin("text"), None)],
             }),
         );
@@ -4808,6 +4862,7 @@ mod tests {
         let user = rule(
             "User",
             CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![entry(
                     "data",
                     CsilTypeExpression::Choice(vec![
@@ -4900,12 +4955,14 @@ mod tests {
                 rule(
                     "SubmitTaskRequest",
                     CsilRuleType::GroupDef(CsilGroupExpression {
+                        compact: false,
                         entries: vec![entry("queue", builtin("text"), None)],
                     }),
                 ),
                 rule(
                     "SubmitTaskResponse",
                     CsilRuleType::GroupDef(CsilGroupExpression {
+                        compact: false,
                         entries: vec![entry("ok", builtin("bool"), None)],
                     }),
                 ),
@@ -4949,6 +5006,7 @@ mod tests {
     #[test]
     fn single_arm_spec_keeps_one_method_seams() {
         let ping = CsilGroupExpression {
+            compact: false,
             entries: vec![entry("message", builtin("text"), None)],
         };
         let service = CsilServiceDefinition {
@@ -5028,6 +5086,7 @@ mod tests {
                 rule(
                     "Pong",
                     CsilRuleType::GroupDef(CsilGroupExpression {
+                        compact: false,
                         entries: vec![entry("v", builtin("int"), None)],
                     }),
                 ),
@@ -5046,7 +5105,10 @@ mod tests {
             "kotlin-bogus",
             vec![rule(
                 "X",
-                CsilRuleType::GroupDef(CsilGroupExpression { entries: vec![] }),
+                CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
+                    entries: vec![],
+                }),
             )],
         ));
         assert!(r.is_err());
@@ -5063,6 +5125,7 @@ mod tests {
             CsilValidationConstraint::MinLength(2),
         )];
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![name_entry, entry("tags", constrained, None)],
         };
         let out = process_generation(spec(
@@ -5086,7 +5149,10 @@ mod tests {
             "kotlin",
             vec![rule(
                 "Empty",
-                CsilRuleType::GroupDef(CsilGroupExpression { entries: vec![] }),
+                CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
+                    entries: vec![],
+                }),
             )],
         ))
         .unwrap();
@@ -5106,6 +5172,7 @@ mod tests {
             constraints: vec![CsilControlOperator::Size(CsilSizeConstraint::Exact(32))],
         };
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 entry("label", text_field, None),
                 entry("digest", bytes_field, None),
@@ -5132,6 +5199,7 @@ mod tests {
             constraints: vec![CsilControlOperator::Regex("^v[0-9]+$".to_string())],
         };
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![entry("version_tag", constrained, None)],
         };
         let out = process_generation(spec(
@@ -5147,6 +5215,7 @@ mod tests {
     #[test]
     fn package_option_controls_path_and_declaration() {
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![entry("v", builtin("int"), None)],
         };
         let mut input = spec("kotlin", vec![rule("Thing", CsilRuleType::GroupDef(group))]);
@@ -5179,6 +5248,7 @@ mod tests {
             occurrence: None,
         };
         let task = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 entry("uuid", builtin("text"), None),
                 entry("current_state", builtin("text"), None),
@@ -5189,12 +5259,14 @@ mod tests {
             ],
         };
         let req = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 entry("task", reference("Task"), None),
                 entry("queue", builtin("text"), None),
             ],
         };
         let svc_err = CsilGroupExpression {
+            compact: false,
             entries: vec![entry("code", builtin("int"), None)],
         };
         let service = CsilServiceDefinition {
@@ -5427,6 +5499,7 @@ mod tests {
     #[test]
     fn codec_handles_timestamp_and_decimal_tags() {
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 entry("at", builtin("timestamp"), None),
                 entry("amount", builtin("decimal"), None),
@@ -5450,6 +5523,7 @@ mod tests {
     #[test]
     fn codec_handles_cddl_time_as_tag_1_instant() {
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 entry("at", builtin("cddl_time"), None),
                 entry(
@@ -5519,9 +5593,11 @@ mod tests {
             occurrence: None,
         };
         let member = CsilGroupExpression {
+            compact: false,
             entries: vec![entry("id", builtin("text"), None)],
         };
         let holder = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 entry("counts", reference("StringInt64Map"), None),
                 entry("labels", reference("Tags"), None),
@@ -5586,6 +5662,7 @@ mod tests {
                 rule(
                     "RoomDelta",
                     CsilRuleType::GroupDef(CsilGroupExpression {
+                        compact: false,
                         entries: vec![entry("seq", builtin("int"), None)],
                     }),
                 ),
@@ -5607,12 +5684,14 @@ mod tests {
         // bare-array response, a scalar response, and a map response must each yield a
         // client method (not a drop-note), riding per-op codec helpers.
         let member = CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
             entries: vec![
                 entry("id", reference("MemberID"), None),
                 entry("name", builtin("text"), None),
             ],
         });
         let list_req = CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
             entries: vec![entry(
                 "limit",
                 builtin("uint"),
@@ -5731,12 +5810,14 @@ mod tests {
                 rule(
                     "SubmitTaskRequest",
                     CsilRuleType::GroupDef(CsilGroupExpression {
+                        compact: false,
                         entries: vec![entry("queue", builtin("text"), None)],
                     }),
                 ),
                 rule(
                     "Task",
                     CsilRuleType::GroupDef(CsilGroupExpression {
+                        compact: false,
                         entries: vec![entry("uuid", builtin("text"), None)],
                     }),
                 ),
@@ -5772,6 +5853,7 @@ mod tests {
     /// tests so each only states the options under test.
     fn package_input(options: Vec<(&str, serde_json::Value)>) -> WasmGeneratorInput {
         let group = CsilGroupExpression {
+            compact: false,
             entries: vec![entry("v", builtin("int"), None)],
         };
         let mut input = spec("kotlin", vec![rule("Thing", CsilRuleType::GroupDef(group))]);
@@ -5966,9 +6048,11 @@ mod tests {
     fn three_transport_rules() -> Vec<CsilRule> {
         let mut rules = corndogs_rules();
         let watch_req = CsilGroupExpression {
+            compact: false,
             entries: vec![entry("uuid", builtin("text"), None)],
         };
         let status_update = CsilGroupExpression {
+            compact: false,
             entries: vec![entry("state", builtin("text"), None)],
         };
         // Append the channel op to the existing CorndogsService and add its record types.
@@ -6182,6 +6266,7 @@ mod tests {
     #[test]
     fn genquickstart_handles_null_input_and_serviceless() {
         let pong = CsilGroupExpression {
+            compact: false,
             entries: vec![entry("ok", builtin("bool"), None)],
         };
         let svc = CsilServiceDefinition {
@@ -6248,6 +6333,7 @@ mod tests {
     // and inside an inline group field.
     fn inline_torture_spec() -> WasmGeneratorInput {
         let payload = CsilGroupExpression {
+            compact: false,
             entries: vec![entry("detail", builtin("text"), None)],
         };
         let open_status = CsilTypeExpression::Choice(vec![
@@ -6287,6 +6373,7 @@ mod tests {
             occurrence: Some(CsilOccurrence::ZeroOrMore),
         };
         let coord = CsilTypeExpression::Tuple(CsilGroupExpression {
+            compact: false,
             entries: vec![
                 entry("_0", builtin("int"), None),
                 entry(
@@ -6302,6 +6389,7 @@ mod tests {
             ],
         });
         let nested = CsilTypeExpression::Group(CsilGroupExpression {
+            compact: false,
             entries: vec![entry(
                 "kind",
                 CsilTypeExpression::Choice(vec![
@@ -6314,6 +6402,7 @@ mod tests {
             )],
         });
         let record = CsilGroupExpression {
+            compact: false,
             entries: vec![
                 entry("status", open_status, None),
                 entry(
@@ -6451,6 +6540,7 @@ mod tests {
     #[test]
     fn reserved_rule_name_is_renamed_but_keeps_its_wire_variant() {
         let group = || CsilGroupExpression {
+            compact: false,
             entries: vec![entry("code", builtin("uint"), None)],
         };
         let svc = CsilServiceDefinition {
@@ -6504,6 +6594,7 @@ mod tests {
                 rule(
                     name,
                     CsilRuleType::GroupDef(CsilGroupExpression {
+                        compact: false,
                         entries: vec![entry("code", builtin("uint"), None)],
                     }),
                 )
@@ -6566,6 +6657,7 @@ mod tests {
         rule(
             name,
             CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: fields
                     .iter()
                     .map(|(key, ty)| {
@@ -6843,6 +6935,7 @@ mod tests {
     fn synthesized_rule_that_clashes_is_renamed() {
         let inline = |key: &str| {
             CsilTypeExpression::Group(CsilGroupExpression {
+                compact: false,
                 entries: vec![entry(key, builtin("int"), None)],
             })
         };

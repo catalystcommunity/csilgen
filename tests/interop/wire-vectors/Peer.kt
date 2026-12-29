@@ -10,6 +10,7 @@ private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".form
 private fun roundTrip(kind: String, input: ByteArray): ByteArray {
     val value = CsilCbor.decode(input)
     return when (kind) {
+        "position" -> CsilCbor.encode(positionFromCborValue(value).toCborValue())
         "holder" -> CsilCbor.encode(holderFromCborValue(value).toCborValue())
         "contact" -> CsilCbor.encode(contactFromCborValue(value).toCborValue())
         "output" -> CsilCbor.encode(lookupReadCountsOutputFromCborValue(value).toCborValue())

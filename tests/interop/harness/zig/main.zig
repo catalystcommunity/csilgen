@@ -23,7 +23,6 @@ const gen_types = @import("gen/types.gen.zig");
 const gen_codec = @import("gen/codec.gen.zig");
 const gen_client = @import("gen/client.gen.zig");
 const gen_server = @import("gen/server.gen.zig");
-const gen_valid = @import("gen/validation.gen.zig");
 
 const Scalars = gen_types.Scalars;
 const Collections = gen_types.Collections;
@@ -354,18 +353,16 @@ fn rpcHandle(ptr: *anyopaque, req: *const rpc.RpcRequest) rpc.HandlerOutcome {
         return rpc.HandlerOutcome.make_reply("OptBytes", b);
     } else if (streq(req.op, "validate-constrained")) {
         var v: Constrained = undefined;
-        gen_codec.decode_Constrained(a, req.payload, &v) catch
-            return rpc.HandlerOutcome.make_transport(Status.malformed_envelope, "decode");
-        if (gen_valid.validate_constrained(&v)) {
-            const b = gen_codec.encode_Constrained(a, &v) catch
+        gen_codec.decode_Constrained(a, req.payload, &v) catch |err| {
+            if (err != error.Validation) return rpc.HandlerOutcome.make_transport(Status.malformed_envelope, "decode");
+            const se = gen_types.ServiceError{ .code = 422, .message = "constraint violation" };
+            const payload = gen_codec.encode_ServiceError(a, &se) catch
                 return rpc.HandlerOutcome.make_transport(Status.internal, "encode");
-            return rpc.HandlerOutcome.make_reply("Constrained", b);
-        }
-        // The typed error arm rides as a status-0 `ServiceError` variant.
-        const se = gen_types.ServiceError{ .code = 422, .message = "constraint violation" };
-        const b = gen_codec.encode_ServiceError(a, &se) catch
+            return rpc.HandlerOutcome.make_reply("ServiceError", payload);
+        };
+        const b = gen_codec.encode_Constrained(a, &v) catch
             return rpc.HandlerOutcome.make_transport(Status.internal, "encode");
-        return rpc.HandlerOutcome.make_reply("ServiceError", b);
+        return rpc.HandlerOutcome.make_reply("Constrained", b);
     }
     return rpc.HandlerOutcome.make_transport(Status.unknown_service_or_op, "unknown op");
 }

@@ -178,8 +178,16 @@ fn handlers_interface(
             (_, csilgen_common::CsilServiceDirection::Unidirectional) => {
                 out.push_str(&unary_handler_method(op, mapping));
             }
-            (BidiTransport::Rpc, csilgen_common::CsilServiceDirection::Bidirectional) => {
+            (
+                BidiTransport::Rpc,
+                csilgen_common::CsilServiceDirection::Bidirectional
+                | csilgen_common::CsilServiceDirection::OneWay,
+            ) => {
                 out.push_str(&rpc_send_handler_method(op, mapping));
+                if matches!(op.direction, csilgen_common::CsilServiceDirection::OneWay) {
+                    continue;
+                }
+
                 out.push_str(&rpc_check_handler_method(op, mapping));
             }
             (BidiTransport::Rpc, csilgen_common::CsilServiceDirection::Reverse) => {
@@ -251,7 +259,10 @@ fn channel_block(
     let inbound_ops: Vec<&CsilServiceOperation> = def
         .operations
         .iter()
-        .filter(|op| common::is_bidirectional(op))
+        .filter(|op| {
+            common::is_bidirectional(op)
+                || matches!(op.direction, csilgen_common::CsilServiceDirection::OneWay)
+        })
         .collect();
     let outbound_ops: Vec<&CsilServiceOperation> = def
         .operations
@@ -449,7 +460,11 @@ fn dispatch(
                     }
                     out.push_str("        }\n");
                 }
-                (BidiTransport::Rpc, csilgen_common::CsilServiceDirection::Bidirectional) => {
+                (
+                    BidiTransport::Rpc,
+                    csilgen_common::CsilServiceDirection::Bidirectional
+                    | csilgen_common::CsilServiceDirection::OneWay,
+                ) => {
                     let camel = common::to_camel(&op.name);
                     let pascal = pascal_from_camel(&camel);
                     let req = common::ts_type(&op.input_type, mapping);
@@ -464,6 +479,9 @@ fn dispatch(
                     ));
                     out.push_str("          return codec.encode(null);\n");
                     out.push_str("        }\n");
+                    if matches!(op.direction, csilgen_common::CsilServiceDirection::OneWay) {
+                        continue;
+                    }
                     // <Op>Check: drain the server's outbound queue
                     out.push_str(&format!("        case \"{wire}Check\": {{\n"));
                     out.push_str(&format!(

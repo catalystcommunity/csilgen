@@ -1696,13 +1696,34 @@ fn emit_group_codec(
             ));
         }
     }
-    // An empty PHP array encodes as a CBOR array, so an empty record goes as map entries.
-    out.push_str("        return $out === array() ? CBOR::mapEntries(array()) : $out;\n    }\n\n");
-    out.push_str(&format!(
+    if group.compact {
+        let keys = keyed_entries(group)
+            .map(|e| php_string(&field_name(e)))
+            .collect::<Vec<_>>();
+        let slots = keys
+            .iter()
+            .map(|k| format!("$out[{k}] ?? null"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!("        return array({slots});\n    }}\n\n    public static function fromCbor{suffix}($value)\n    {{\n        $slots = self::csilList($value);\n        if (count($slots) !== {}) throw new CodecException('invalid compact record');\n        $value = array_combine(array({}), $slots);\n",keys.len(),keys.join(", ")));
+        for entry in keyed_entries(group).filter(|e| is_optional(e)) {
+            let k = php_string(&field_name(entry));
+            out.push_str(&format!(
+                "        if ($value[{k}] === null) unset($value[{k}]);\n"
+            ));
+        }
+        out.push_str(&format!("        return new {suffix}(array(\n"));
+    } else {
+        // An empty PHP array encodes as a CBOR array, so an empty record goes as map entries.
+        out.push_str(
+            "        return $out === array() ? CBOR::mapEntries(array()) : $out;\n    }\n\n",
+        );
+        out.push_str(&format!(
         "    public static function fromCbor{suffix}($value)\n    {{\n        $value = self::csilRecord($value, {}, array({}));\n        return new {suffix}(array(\n",
         php_string(name),
         required_keys(group).join(", ")
     ));
+    }
     for entry in keyed_entries(group) {
         let field = field_name(entry);
         let key = php_string(&field);

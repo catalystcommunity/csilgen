@@ -867,7 +867,7 @@ mod tests {
         CsilSpecSerialized {
             rules: vec![CsilRule {
                 name: "User".to_string(),
-                rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                rule_type: CsilRuleType::GroupDef(CsilGroupExpression { compact: false,
                     entries: vec![CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("password".to_string())),
                         value_type: CsilTypeExpression::Builtin("text".to_string()),

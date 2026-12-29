@@ -4,9 +4,11 @@ namespace Csilgen\Transport;
 
 final class Datagrams
 {
-    public static function encode($method, $payload)
+    public static function encode($method, $payload, $max = 1200)
     {
-        return CBOR::encode(array('method' => $method, 'payload' => new Tag(24, CBOR::bytes($payload))));
+        $bytes = CBOR::encode(array('method' => $method, 'payload' => new Tag(24, CBOR::bytes($payload))));
+        if (strlen($bytes) > $max) throw new \LengthException('datagram exceeds maximum size');
+        return $bytes;
     }
 
     public static function decode($bytes)

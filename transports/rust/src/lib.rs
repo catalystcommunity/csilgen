@@ -38,13 +38,14 @@ pub mod udp {
         pub fn new(socket: UdpSocket) -> Self {
             Self {
                 socket,
-                recv_buf: vec![0u8; MAX_DATAGRAM_DEFAULT],
+                recv_buf: vec![0u8; MAX_DATAGRAM_DEFAULT + 1],
             }
         }
     }
 
     impl DatagramCarrier for UdpDatagramCarrier {
         fn send_datagram(&mut self, bytes: &[u8]) -> Result<()> {
+            crate::datagrams::check_size(bytes.len(), self.recv_buf.len() - 1)?;
             self.socket
                 .send(bytes)
                 .map_err(|e| TransportError::Carrier(e.to_string()))?;
@@ -53,7 +54,10 @@ pub mod udp {
 
         fn recv_datagram(&mut self) -> Result<Option<Vec<u8>>> {
             match self.socket.recv(&mut self.recv_buf) {
-                Ok(n) => Ok(Some(self.recv_buf[..n].to_vec())),
+                Ok(n) => {
+                    crate::datagrams::check_size(n, self.recv_buf.len() - 1)?;
+                    Ok(Some(self.recv_buf[..n].to_vec()))
+                }
                 Err(e) => Err(TransportError::Carrier(e.to_string())),
             }
         }
@@ -182,6 +186,32 @@ mod tests {
     }
 
     #[test]
+    fn udp_rejects_an_oversized_packet_before_decode() {
+        use crate::carrier::DatagramCarrier;
+        use std::net::UdpSocket;
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        receiver
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sender
+            .send_to(
+                &[0; MAX_DATAGRAM_DEFAULT + 10],
+                receiver.local_addr().unwrap(),
+            )
+            .unwrap();
+        let mut carrier = crate::udp::UdpDatagramCarrier::new(receiver);
+        assert!(matches!(
+            carrier.recv_datagram(),
+            Err(crate::TransportError::FrameTooLarge { .. })
+        ));
+        assert!(matches!(
+            carrier.send_datagram(&[0; MAX_DATAGRAM_DEFAULT + 1]),
+            Err(crate::TransportError::FrameTooLarge { .. })
+        ));
+    }
+
+    #[test]
     fn datagram_cbor_array_round_trip() {
         let dg = Datagram::new(0, 5, vec![0x60]);
         let bytes = dg.encode().unwrap();
@@ -200,12 +230,12 @@ mod tests {
     #[test]
     fn datagram_compact_header_round_trip() {
         let dg = CompactDatagram::new(1, 0x1234, vec![1, 2, 3]);
-        let bytes = dg.encode();
+        let bytes = dg.encode().unwrap();
         assert_eq!(bytes[0] >> 4, 1); // version nibble
         assert_eq!(CompactDatagram::decode(&bytes).unwrap(), dg);
 
         let with_epoch = CompactDatagram::new(2, 7, vec![9]).with_epoch(4);
-        let decoded = CompactDatagram::decode(&with_epoch.encode()).unwrap();
+        let decoded = CompactDatagram::decode(&with_epoch.encode().unwrap()).unwrap();
         assert_eq!(decoded.epoch, Some(4));
         assert_eq!(decoded, with_epoch);
     }

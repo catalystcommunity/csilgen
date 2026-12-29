@@ -414,6 +414,11 @@ func rpcServer(ln net.Listener) {
 				return replyOutcome("OptBytes", payload, eerr)
 			case "validate-constrained":
 				v, derr := interopapi.DecodeConstrained(req.Payload)
+				if derr != nil && strings.HasPrefix(derr.Error(), "csil validation: ") {
+					se := interopapi.ServiceError{Code: 422, Message: derr.Error()}
+					payload, eerr := interopapi.EncodeServiceError(se)
+					return replyOutcome("ServiceError", payload, eerr)
+				}
 				if derr != nil {
 					return transport.Transport(transport.StatusMalformedEnvelope, derr.Error())
 				}

@@ -19,7 +19,10 @@ fn create_test_input_with_constraints(entries: Vec<CsilGroupEntry>) -> WasmGener
         csil_spec: CsilSpecSerialized {
             rules: vec![CsilRule {
                 name: "TestStruct".to_string(),
-                rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+                rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
+                    entries,
+                }),
                 position: CsilPosition {
                     line: 1,
                     column: 1,

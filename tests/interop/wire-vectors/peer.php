@@ -10,6 +10,8 @@ require 'codec.php';
 function roundTrip($kind, $bytes)
 {
     switch ($kind) {
+        case 'position':
+            return Codec::encodePosition(Codec::decodePosition($bytes));
         case 'holder':
             return Codec::encodeHolder(Codec::decodeHolder($bytes));
         case 'contact':

@@ -186,6 +186,13 @@ func serve<T>(
     let value: T
     do {
         value = try decode(payload)
+    } catch let error as CsilValidationError {
+        do {
+            let bytes = try ServiceError(code: 422, message: error.message).toCbor()
+            return .reply(variant: "ServiceError", payload: bytes)
+        } catch {
+            return .transportError(status: .internal, message: "\(error)")
+        }
     } catch {
         return .transportError(status: .malformedEnvelope, message: "\(error)")
     }
@@ -440,7 +447,8 @@ func datagramServer(_ socket: UdpSocket) {
         default:
             break
         }
-        socket.send(reply.encode(), to: source, length: length)
+        guard let bytes = try? reply.encode() else { continue }
+        socket.send(bytes, to: source, length: length)
     }
 }
 

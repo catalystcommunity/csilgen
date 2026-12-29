@@ -59,8 +59,9 @@ defmodule Csilgen.Transport.Datagrams do
     do: %Datagram{op_ord: op_ord, seq: seq, payload: payload}
 
   @spec encode_datagram(Datagram.t()) :: binary()
-  def encode_datagram(%Datagram{} = d) do
+  def encode_datagram(%Datagram{} = d, max \\ @max_datagram_default) do
     CBOR.encode([Conventions.version(), d.op_ord, d.seq, Conventions.tag24(d.payload)])
+    |> check_size(max)
   end
 
   @spec decode_datagram(binary()) :: {:ok, Datagram.t()} | {:error, term()}
@@ -88,15 +89,22 @@ defmodule Csilgen.Transport.Datagrams do
   def with_epoch(%CompactDatagram{} = d, epoch), do: %{d | epoch: epoch}
 
   @spec encode_compact(CompactDatagram.t()) :: binary()
-  def encode_compact(%CompactDatagram{epoch: nil} = d) do
+  def encode_compact(d, max \\ @max_datagram_default)
+
+  def encode_compact(%CompactDatagram{epoch: nil} = d, max) do
     flags_byte = @compact_ver <<< 4
     <<flags_byte, d.op_ord::8, d.seq::big-unsigned-integer-size(16), d.body::binary>>
+    |> check_size(max)
   end
 
-  def encode_compact(%CompactDatagram{} = d) do
+  def encode_compact(%CompactDatagram{} = d, max) do
     flags_byte = @compact_ver <<< 4 ||| @flag_epoch
     <<flags_byte, d.op_ord::8, d.seq::big-unsigned-integer-size(16), d.epoch::8, d.body::binary>>
+    |> check_size(max)
   end
+
+  defp check_size(bytes, max) when byte_size(bytes) <= max, do: bytes
+  defp check_size(_, _), do: raise(ArgumentError, "datagram exceeds maximum size")
 
   @spec decode_compact(binary()) :: {:ok, CompactDatagram.t()} | {:error, term()}
   def decode_compact(<<vf::8, op_ord::8, seq::big-unsigned-integer-size(16), rest::binary>>) do

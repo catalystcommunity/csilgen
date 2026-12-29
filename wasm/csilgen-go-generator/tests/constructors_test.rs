@@ -22,7 +22,10 @@ fn create_test_input_with_defaults(
         csil_spec: CsilSpecSerialized {
             rules: vec![CsilRule {
                 name: type_name.to_string(),
-                rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+                rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
+                    entries,
+                }),
                 position: CsilPosition {
                     line: 1,
                     column: 1,
@@ -278,6 +281,7 @@ fn test_constructor_disabled_via_config() {
             rules: vec![CsilRule {
                 name: "User".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("role".to_string())),
                         value_type: CsilTypeExpression::Builtin("text".to_string()),

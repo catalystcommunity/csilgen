@@ -117,7 +117,7 @@ final class ConformanceTests: XCTestCase {
                 let d = Datagram(
                     opOrd: try reqU64(input, "op_ord"), seq: try reqU64(input, "seq"),
                     payload: try reqHex(input, "payload_hex"))
-                XCTAssertEqual(toHex(d.encode()), vec.hex, "\(vec.name) encode")
+                XCTAssertEqual(toHex(try d.encode()), vec.hex, "\(vec.name) encode")
                 XCTAssertEqual(try Datagram.decode(d.encode()), d, "\(vec.name) decode")
             case "compact-header":
                 var d = CompactDatagram(
@@ -125,7 +125,7 @@ final class ConformanceTests: XCTestCase {
                     seq: UInt16(try reqU64(input, "seq")),
                     body: try reqHex(input, "body_hex"))
                 if let e = optU64(input, "epoch") { d = d.withEpoch(UInt8(e)) }
-                XCTAssertEqual(toHex(d.encode()), vec.hex, "\(vec.name) encode")
+                XCTAssertEqual(toHex(try d.encode()), vec.hex, "\(vec.name) encode")
                 XCTAssertEqual(try CompactDatagram.decode(d.encode()), d, "\(vec.name) decode")
             default:
                 XCTFail("unknown datagram profile in \(vec.name)")

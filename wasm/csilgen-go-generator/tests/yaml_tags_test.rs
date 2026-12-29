@@ -106,6 +106,7 @@ fn create_test_input_with_config(use_json: bool, use_yaml: bool) -> WasmGenerato
         rules: vec![CsilRule {
             name: "TestStruct".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![CsilGroupEntry {
                     key: Some(CsilGroupKey::Bare("name".to_string())),
                     value_type: CsilTypeExpression::Builtin("text".to_string()),
@@ -163,6 +164,7 @@ fn create_test_input_with_optional_field() -> WasmGeneratorInput {
         rules: vec![CsilRule {
             name: "User".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![
                     CsilGroupEntry {
                         key: Some(CsilGroupKey::Bare("name".to_string())),

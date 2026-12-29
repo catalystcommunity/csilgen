@@ -10,6 +10,7 @@ let to_hex b =
 (* Each kind gives a round trip from input bytes to re-encoded bytes. *)
 let round_trip kind bytes =
   match kind with
+  | "position" -> Codec.encode_position_bytes (Codec.decode_position_bytes bytes)
   | "holder" -> Codec.encode_holder_bytes (Codec.decode_holder_bytes bytes)
   | "contact" -> Codec.encode_contact_bytes (Codec.decode_contact_bytes bytes)
   | "output" ->

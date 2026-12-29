@@ -126,7 +126,7 @@ final class Cbor {
         // declared length is checked against the remaining input, but one input byte can
         // become a much larger value, so reserving the full declared length lets a small
         // frame reserve a large multiple of its size at every nesting level.
-        private static final int PREALLOC_LIMIT = 1024;
+        private static final int PREALLOC_LIMIT = 1;
 
         Decoder(byte[] b) {
             this.b = b;

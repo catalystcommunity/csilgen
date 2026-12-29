@@ -48,7 +48,10 @@ fn group_input(
         csil_spec: CsilSpecSerialized {
             rules: vec![CsilRule {
                 name: type_name.to_string(),
-                rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+                rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
+                    entries,
+                }),
                 position: CsilPosition {
                     line: 1,
                     column: 1,
@@ -272,6 +275,7 @@ fn test_client_target() {
         CsilRule {
             name: "DepositClaimRequest".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare_entry(
                     "subject",
                     CsilTypeExpression::Builtin("text".to_string()),
@@ -290,6 +294,7 @@ fn test_client_target() {
         CsilRule {
             name: "DepositClaimResponse".to_string(),
             rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![bare_entry(
                     "id",
                     CsilTypeExpression::Builtin("text".to_string()),
@@ -775,6 +780,7 @@ fn corndogs_spec() -> CsilSpecSerialized {
     let task = CsilRule {
         name: "Task".to_string(),
         rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
             entries: vec![
                 bare_entry("uuid", text()),
                 bare_entry("current_state", text()),
@@ -819,6 +825,7 @@ fn corndogs_spec() -> CsilSpecSerialized {
     let req = CsilRule {
         name: "SubmitTaskRequest".to_string(),
         rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
             entries: vec![
                 bare_entry("task", CsilTypeExpression::Reference("Task".to_string())),
                 bare_entry("queue", text()),
@@ -834,6 +841,7 @@ fn corndogs_spec() -> CsilSpecSerialized {
     let err = CsilRule {
         name: "ServiceError".to_string(),
         rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
             entries: vec![bare_entry("code", int()), bare_entry("message", text())],
         }),
         position: CsilPosition {
@@ -884,6 +892,7 @@ fn corndogs_spec() -> CsilSpecSerialized {
     let note = CsilRule {
         name: "Note".to_string(),
         rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
             entries: vec![bare_entry("body", text())],
         }),
         position: CsilPosition {
@@ -1173,6 +1182,7 @@ fn mixed_union_input() -> WasmGeneratorInput {
     let order = CsilRule {
         name: "Order".to_string(),
         rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
             entries: vec![bare_entry(
                 "status",
                 CsilTypeExpression::Reference("OrderStatus".to_string()),
@@ -1320,6 +1330,7 @@ fn mixed_literal_enum_input() -> WasmGeneratorInput {
     let ticket = CsilRule {
         name: "Ticket".to_string(),
         rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
             entries: vec![bare_entry(
                 "status",
                 CsilTypeExpression::Reference("Status".to_string()),
@@ -1595,6 +1606,7 @@ fn constrained_arm_torture_input() -> WasmGeneratorInput {
     let torture = CsilRule {
         name: "Torture".to_string(),
         rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
             entries: vec![
                 bare_entry("status", inline_status),
                 bare_entry("priority", inline_priority),
@@ -1616,6 +1628,7 @@ fn constrained_arm_torture_input() -> WasmGeneratorInput {
                 bare_entry(
                     "pair",
                     CsilTypeExpression::Tuple(CsilGroupExpression {
+                        compact: false,
                         entries: vec![
                             CsilGroupEntry {
                                 key: None,
@@ -1952,6 +1965,7 @@ fn readme_package_input() -> WasmGeneratorInput {
     let user = CsilRule {
         name: "user".to_string(),
         rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
             entries: vec![
                 bare_entry("name", CsilTypeExpression::Builtin("text".to_string())),
                 bare_entry("id", CsilTypeExpression::Builtin("int".to_string())),
@@ -2016,6 +2030,7 @@ fn transports_package_input() -> WasmGeneratorInput {
     let user = CsilRule {
         name: "user".to_string(),
         rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
             entries: vec![
                 bare_entry("name", CsilTypeExpression::Builtin("text".to_string())),
                 bare_entry("id", CsilTypeExpression::Builtin("int".to_string())),
@@ -2515,7 +2530,10 @@ fn non_record_op_boundaries_get_client_methods() {
     };
     let record = |name: &str, entries: Vec<CsilGroupEntry>| CsilRule {
         name: name.to_string(),
-        rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+        rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
+            entries,
+        }),
         position: pos(),
         doc_comments: vec![],
     };
@@ -3223,6 +3241,7 @@ fn record(name: &str, fields: &[(&str, CsilTypeExpression)]) -> CsilRule {
     rule(
         name,
         CsilRuleType::GroupDef(CsilGroupExpression {
+            compact: false,
             entries: fields
                 .iter()
                 .map(|(field, ty)| bare_entry(field, ty.clone()))
@@ -3478,6 +3497,7 @@ receive do {:wire, s, m} -> IO.puts("#{s}/#{m}") end
 #[test]
 fn hoisted_names_are_checked_against_derived_modules() {
     let inline = CsilTypeExpression::Group(CsilGroupExpression {
+        compact: false,
         entries: vec![bare_entry("x", builtin("int"))],
     });
     let rules = vec![
@@ -3517,6 +3537,7 @@ fn wire_vector_rules() -> Vec<CsilRule> {
     };
     let group = |fields: &[(&str, &str)]| {
         CsilTypeExpression::Group(CsilGroupExpression {
+            compact: false,
             entries: fields
                 .iter()
                 .map(|(f, t)| bare_entry(f, builtin(t)))
@@ -3757,6 +3778,7 @@ fn no_line_is_wider_than_mix_allows() {
 #[test]
 fn inline_channel_boundaries_get_modules() {
     let group = CsilTypeExpression::Group(CsilGroupExpression {
+        compact: false,
         entries: vec![bare_entry("at", builtin("text"))],
     });
     let map = CsilTypeExpression::Map {

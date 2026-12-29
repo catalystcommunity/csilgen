@@ -1355,7 +1355,9 @@ fn codec_fields(group: &CsilGroupExpression) -> Vec<CodecField<'_>> {
             })
         })
         .collect();
-    fields.sort_by(|a, b| a.key_bytes.cmp(&b.key_bytes));
+    if !group.compact {
+        fields.sort_by(|a, b| a.key_bytes.cmp(&b.key_bytes));
+    }
     fields
 }
 
@@ -2217,6 +2219,7 @@ fn emit_record_codec(
     out: &mut String,
     name: &str,
     group: &CsilGroupExpression,
+    validate: bool,
     codec_names: &std::collections::HashSet<String>,
     aliases: &HashMap<String, CsilTypeExpression>,
     warnings: &mut Vec<GeneratorWarning>,
@@ -2242,20 +2245,44 @@ fn emit_record_codec(
     if fields.is_empty() {
         out.push_str("    _ = v;\n");
     }
-    if optionals.is_empty() {
-        out.push_str(&format!("    try w_map_head(out, {required});\n"));
-    } else {
-        out.push_str(&format!("    var csil_n: usize = {required};\n"));
-        for field in &optionals {
-            out.push_str(&format!(
-                "    if (v.{} != null) csil_n += 1;\n",
-                zig_field_ident(&field.name)
-            ));
+    if group.compact {
+        out.push_str(&format!("    try w_array_head(out, {});\n", fields.len()));
+        for field in &fields {
+            let member = zig_field_ident(&field.name);
+            let place = format!("v.{member}");
+            let ty = resolve_alias(field.value_type, aliases);
+            if field.optional {
+                out.push_str(&format!("    if ({place}) |csil_x| {{\n"));
+            }
+            emit_enc_value(
+                out,
+                if field.optional { "        " } else { "    " },
+                ty,
+                if field.optional { "csil_x" } else { &place },
+                codec_names,
+                aliases,
+                warnings,
+            );
+            if field.optional {
+                out.push_str("    } else {\n        try w_null(out);\n    }\n");
+            }
         }
-        out.push_str("    try w_map_head(out, csil_n);\n");
-    }
-    for field in &fields {
-        emit_enc_field(out, field, codec_names, aliases, warnings);
+    } else {
+        if optionals.is_empty() {
+            out.push_str(&format!("    try w_map_head(out, {required});\n"));
+        } else {
+            out.push_str(&format!("    var csil_n: usize = {required};\n"));
+            for field in &optionals {
+                out.push_str(&format!(
+                    "    if (v.{} != null) csil_n += 1;\n",
+                    zig_field_ident(&field.name)
+                ));
+            }
+            out.push_str("    try w_map_head(out, csil_n);\n");
+        }
+        for field in &fields {
+            emit_enc_field(out, field, codec_names, aliases, warnings);
+        }
     }
     out.push_str("}\n\n");
 
@@ -2270,9 +2297,47 @@ fn emit_record_codec(
     if fields.is_empty() {
         out.push_str("    _ = out;\n");
     }
-    out.push_str("    if (m != .map) return error.WrongType;\n");
-    for field in &fields {
-        emit_dec_field(out, field, codec_names, aliases, warnings);
+    if group.compact {
+        out.push_str(&format!(
+            "    if (m != .array or m.array.len != {}) return error.WrongType;\n",
+            fields.len()
+        ));
+        for (index, field) in fields.iter().enumerate() {
+            let place = format!("out.{}", zig_field_ident(&field.name));
+            let slot = format!("m.array[{index}]");
+            let ty = resolve_alias(field.value_type, aliases);
+            if field.optional {
+                out.push_str(&format!("    if ({slot} == .null) {{\n        {place} = null;\n    }} else {{\n        var csil_tmp: {} = undefined;\n",map_zig_type(field.value_type,"types.")));
+            } else {
+                out.push_str("    {\n");
+            }
+            emit_dec_value(
+                out,
+                "        ",
+                ty,
+                &slot,
+                if field.optional { "csil_tmp" } else { &place },
+                codec_names,
+                aliases,
+                warnings,
+            );
+            if field.optional {
+                out.push_str(&format!("        {place} = csil_tmp;\n"));
+            }
+            out.push_str("    }\n");
+        }
+    } else {
+        out.push_str("    if (m != .map) return error.WrongType;\n");
+        for field in &fields {
+            emit_dec_field(out, field, codec_names, aliases, warnings);
+        }
+    }
+    if validate && group.entries.iter().any(entry_has_check) {
+        let mut predicate = String::new();
+        emit_validate_fn(&mut predicate, name, group, aliases);
+        if !predicate.is_empty() {
+            out.push_str(&format!("    if (!@import(\"validation.gen.zig\").validate_{}(out)) return error.Validation;\n",to_snake(name)));
+        }
     }
     out.push_str("}\n\n");
 }
@@ -2532,9 +2597,15 @@ fn generate_codec(
     let mut public = String::new();
     for (name, kind) in &typed {
         match kind {
-            TypeKind::Struct(group) => {
-                emit_record_codec(&mut bodies, name, group, &codec_names, &aliases, warnings)
-            }
+            TypeKind::Struct(group) => emit_record_codec(
+                &mut bodies,
+                name,
+                group,
+                config.generate_validation,
+                &codec_names,
+                &aliases,
+                warnings,
+            ),
             TypeKind::Enum(labels) => {
                 if input
                     .csil_spec
@@ -2982,7 +3053,7 @@ fn emit_handlers_struct(content: &mut String, name: &str, service: &CsilServiceD
                     ));
                 }
             }
-            CsilServiceDirection::Bidirectional => {
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay => {
                 let in_type = map_zig_type(&op.input_type, "types.");
                 // Fire-and-forget inbound: the router decodes and dispatches here.
                 content.push_str(&format!(
@@ -3034,7 +3105,10 @@ fn emit_channel_router(content: &mut String, name: &str, service: &CsilServiceDe
         "pub fn route_{prefix}_channel(h: *const {base}Handlers, ctx: *anyopaque, codec: CsilgenCodec, method: []const u8, data: []const u8) anyerror!void {{\n"
     ));
     for op in &service.operations {
-        if !matches!(op.direction, CsilServiceDirection::Bidirectional) {
+        if !matches!(
+            op.direction,
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+        ) {
             continue;
         }
         let method = zig_field_ident(&to_snake(&op.name));
@@ -3070,7 +3144,10 @@ fn emit_channel_router_compact(content: &mut String, name: &str, service: &CsilS
     ));
     content.push_str("    switch (op) {\n");
     for operation in &service.operations {
-        if !matches!(operation.direction, CsilServiceDirection::Bidirectional) {
+        if !matches!(
+            operation.direction,
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+        ) {
             continue;
         }
         let Some(op_id) = operation.wire_id else {
@@ -3461,7 +3538,10 @@ fn first_channel_example(input: &WasmGeneratorInput) -> Option<ZigChannelExample
             continue;
         };
         for op in &service.operations {
-            if !matches!(op.direction, CsilServiceDirection::Bidirectional) {
+            if !matches!(
+                op.direction,
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+            ) {
                 continue;
             }
             let success = success_type(op.success_output());
@@ -4488,7 +4568,7 @@ const CSIL_CODEC_RUNTIME_ZIG: &str = r#"// ===== self-contained canonical CBOR c
 /// `DuplicateKey`: csil cbor: a map holds one key twice. `NonCanonicalMapOrder`:
 /// csil cbor: map keys are not in canonical order (RFC 8949 section 4.2.1).
 /// `NonShortestMapKey`: csil cbor: map key is not in shortest form.
-const CodecError = error{ Malformed, UnexpectedEof, TrailingBytes, WrongType, MissingField, DuplicateKey, NonCanonicalMapOrder, NonShortestMapKey } || std.mem.Allocator.Error;
+const CodecError = error{ Validation, Malformed, UnexpectedEof, TrailingBytes, WrongType, MissingField, DuplicateKey, NonCanonicalMapOrder, NonShortestMapKey } || std.mem.Allocator.Error;
 
 /// `raw_key` holds the key's encoded bytes as decoded, so a dynamic map can check
 /// the canonical key order without encoding its keys again. It stays empty for a
@@ -4679,7 +4759,7 @@ fn half_to_f64(h: u16) f64 {
 // declared length is checked against the remaining input, but one input byte can
 // become a much larger value, so reserving the full declared length lets a small
 // frame reserve a large multiple of its size at every nesting level.
-const prealloc_limit: usize = 1024;
+const prealloc_limit: usize = 1;
 
 fn csil_decode_value(alloc: std.mem.Allocator, b: []const u8, depth: usize) CodecError!Decoded {
     if (depth > 64) return error.Malformed;

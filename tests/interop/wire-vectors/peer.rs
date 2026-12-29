@@ -28,6 +28,7 @@ fn round_trip(kind: &str, input: &[u8]) -> Result<Result<Vec<u8>, String>, Strin
         Ok(encode(&value).map_err(|e| e.to_string()))
     }
     match kind {
+        "position" => again(api::decode_position(input), api::encode_position),
         "holder" => again(api::decode_holder(input), api::encode_holder),
         "contact" => again(api::decode_contact(input), api::encode_contact),
         "output" => again(

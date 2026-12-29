@@ -2,9 +2,11 @@
 import { readFileSync } from "node:fs";
 import {
   fromContactCbor,
+  fromPositionCbor,
   fromHolderCbor,
   fromLookupReadCountsOutputCbor,
   toContactCbor,
+  toPositionCbor,
   toHolderCbor,
   toLookupReadCountsOutputCbor,
 } from "./codec.gen.ts";
@@ -15,6 +17,7 @@ const toHex = (bytes: Uint8Array): string =>
   Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 
 const roundTrip: Record<string, (bytes: Uint8Array) => Uint8Array> = {
+  position: (b) => toPositionCbor(fromPositionCbor(b)),
   holder: (b) => toHolderCbor(fromHolderCbor(b)),
   contact: (b) => toContactCbor(fromContactCbor(b)),
   output: (b) => toLookupReadCountsOutputCbor(fromLookupReadCountsOutputCbor(b)),

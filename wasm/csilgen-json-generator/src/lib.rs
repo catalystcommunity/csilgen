@@ -358,6 +358,7 @@ impl<'a> JsonSchemaGenerator<'a> {
         for operation in &service.operations {
             if !matches!(operation.direction, CsilServiceDirection::Unidirectional) {
                 let direction_label = match operation.direction {
+                    CsilServiceDirection::OneWay => "one-way (->)",
                     CsilServiceDirection::Bidirectional => "bidirectional (<->)",
                     CsilServiceDirection::Reverse => "reverse (<-)",
                     CsilServiceDirection::Unidirectional => unreachable!(),
@@ -1222,6 +1223,7 @@ mod tests {
             rules: vec![CsilRule {
                 name: "User".to_string(),
                 rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         CsilGroupEntry {
                             key: Some(CsilGroupKey::Bare("name".to_string())),
@@ -1977,6 +1979,7 @@ mod tests {
         // `{ shared, b: bool }` — a keyless entry is group spread, composed via allOf
         // rather than crashing the generator.
         let obj = schema_for(CsilTypeExpression::Group(CsilGroupExpression {
+            compact: false,
             entries: vec![
                 tuple_entry(None, CsilTypeExpression::Reference("shared".to_string())),
                 tuple_entry(Some("b"), CsilTypeExpression::Builtin("bool".to_string())),
@@ -2021,6 +2024,7 @@ mod tests {
         let schema = generator
             .generate_group_schema(
                 &CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         tuple_entry(None, CsilTypeExpression::Reference("g".to_string())),
                         tuple_entry(Some("b"), CsilTypeExpression::Builtin("bool".to_string())),
@@ -2054,6 +2058,7 @@ mod tests {
         let input = input_with_rules(vec![rule(
             "g",
             CsilRuleType::GroupDef(CsilGroupExpression {
+                compact: false,
                 entries: vec![tuple_entry(
                     Some("x"),
                     CsilTypeExpression::Builtin("int".to_string()),
@@ -2064,6 +2069,7 @@ mod tests {
         let schema = generator
             .generate_group_schema(
                 &CsilGroupExpression {
+                    compact: false,
                     entries: vec![
                         tuple_entry(None, CsilTypeExpression::Reference("g".to_string())),
                         tuple_entry(Some("b"), CsilTypeExpression::Builtin("bool".to_string())),
@@ -2113,6 +2119,7 @@ mod tests {
     #[test]
     fn tuple_maps_to_prefix_items_with_fixed_length() {
         let obj = schema_for(CsilTypeExpression::Tuple(CsilGroupExpression {
+            compact: false,
             entries: vec![
                 tuple_entry(None, CsilTypeExpression::Builtin("text".to_string())),
                 tuple_entry(None, CsilTypeExpression::Builtin("int".to_string())),
@@ -2150,6 +2157,7 @@ mod tests {
     #[test]
     fn keyed_tuple_drops_keys_keeps_positions() {
         let obj = schema_for(CsilTypeExpression::Tuple(CsilGroupExpression {
+            compact: false,
             entries: vec![
                 tuple_entry(Some("tag"), CsilTypeExpression::Builtin("text".to_string())),
                 tuple_entry(

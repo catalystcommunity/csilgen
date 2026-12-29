@@ -295,6 +295,12 @@ fn resolved_route(
     direction: MessageDirection,
     response_variant: Option<Option<&str>>,
 ) -> Result<ResolvedRoute, String> {
+    if operation.direction == SchemaServiceDirection::OneWay && side == PayloadSide::Output {
+        return Err(format!(
+            "one-way operation '{}.{}' has no output payload",
+            service.name, operation.name
+        ));
+    }
     if operation.direction == SchemaServiceDirection::Reverse && side == PayloadSide::Input {
         return Err(format!(
             "reverse operation '{}.{}' has no input payload",
@@ -594,6 +600,52 @@ fn inspect_group(
     diagnostics: &mut Vec<Diagnostic>,
     depth: usize,
 ) -> TypedValue {
+    if group.compact {
+        let DiagnosticValue::Array(slots) = &value.value else {
+            mismatch(
+                diagnostics,
+                path,
+                value,
+                "compact record array",
+                value.value.shape(),
+            );
+            return TypedValue::Value(value.clone());
+        };
+        if slots.len() != group.entries.len() {
+            mismatch(
+                diagnostics,
+                path,
+                value,
+                &format!("{} slots", group.entries.len()),
+                &format!("{} slots", slots.len()),
+            );
+            return TypedValue::Value(value.clone());
+        }
+        let fields = group
+            .entries
+            .iter()
+            .zip(slots)
+            .filter_map(|(field, slot)| {
+                if matches!(field.occurrence, Some(SchemaOccurrence::Optional))
+                    && matches!(slot.value, DiagnosticValue::Null)
+                {
+                    return None;
+                }
+                let key = SpannedValue {
+                    offset: slot.offset,
+                    end_offset: slot.offset,
+                    value: DiagnosticValue::Text(field_name(field)?),
+                };
+                Some((key, slot.clone()))
+            })
+            .collect();
+        let record = SpannedValue {
+            offset: value.offset,
+            end_offset: value.end_offset,
+            value: DiagnosticValue::Map(fields),
+        };
+        return inspect_flat_group(descriptor, group, &record, path, diagnostics, depth);
+    }
     let (alternatives, truncated) = expand_group_alternatives(descriptor, group, depth);
     if truncated {
         diagnostics.push(Diagnostic {
@@ -915,7 +967,10 @@ fn expand_group_alternatives(
     (
         alternatives
             .into_iter()
-            .map(|entries| SchemaGroup { entries })
+            .map(|entries| SchemaGroup {
+                compact: group.compact,
+                entries,
+            })
             .collect(),
         truncated,
     )
@@ -1368,6 +1423,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(verbose.schema_type, compact.schema_type);
+    }
+
+    #[test]
+    fn compact_slots_use_field_constraints_and_one_way_has_no_output() {
+        let spec=parse_csil("@compact Frame = { x: int .le 10, ? y: int } @wire-id(1) service Game { @wire-id(2) input: Frame -> }").unwrap();
+        let descriptor = SchemaDescriptor::from_spec("game", &spec).unwrap();
+        let route = |payload_side| RouteContext::EventCompact {
+            service_wire_id: 1,
+            operation_wire_id: 2,
+            payload_side,
+            direction: MessageDirection::Received,
+        };
+        let input = route(PayloadSide::Input);
+        let valid = unmarshal(&descriptor, &input, &[0x82, 10, 0xf6]);
+        assert!(valid.diagnostics.is_empty(), "{:?}", valid.diagnostics);
+        assert!(matches!(valid.typed_value, Some(TypedValue::Record { .. })));
+        for bytes in [&[0x82, 11, 0xf6][..], &[0x81, 1], &[0xa0]] {
+            assert!(!unmarshal(&descriptor, &input, bytes).diagnostics.is_empty());
+        }
+        assert!(resolve_route(&descriptor, &route(PayloadSide::Output)).is_err());
     }
 
     #[test]

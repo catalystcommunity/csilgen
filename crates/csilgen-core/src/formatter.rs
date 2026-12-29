@@ -79,6 +79,10 @@ pub fn format_spec(spec: &CsilSpec, config: &FormatConfig) -> Result<String> {
             output.push('\n');
         }
 
+        if matches!(&rule.rule_type, crate::ast::RuleType::TypeDef(crate::ast::TypeExpression::Group(g)) if g.compact)
+        {
+            output.push_str("@compact\n");
+        }
         // Format rule based on its type
         match &rule.rule_type {
             crate::ast::RuleType::TypeDef(type_expr) => {
@@ -139,6 +143,10 @@ pub fn format_spec(spec: &CsilSpec, config: &FormatConfig) -> Result<String> {
                         );
 
                         match operation.direction {
+                            crate::ast::ServiceDirection::OneWay => {
+                                output.push_str(" ->,\n");
+                                continue;
+                            }
                             crate::ast::ServiceDirection::Unidirectional => output.push_str(" -> "),
                             crate::ast::ServiceDirection::Bidirectional => output.push_str(" <-> "),
                             crate::ast::ServiceDirection::Reverse => output.push_str(" <- "),
@@ -827,7 +835,10 @@ status = "busy" / "denied""#;
     fn test_format_empty_group() {
         let spec = create_test_spec(vec![create_test_rule(
             "empty_group",
-            RuleType::GroupDef(GroupExpression { entries: vec![] }),
+            RuleType::GroupDef(GroupExpression {
+                compact: false,
+                entries: vec![],
+            }),
         )]);
         let config = FormatConfig::default();
         let result = format_spec(&spec, &config).unwrap();
@@ -839,6 +850,7 @@ status = "busy" / "denied""#;
         let spec = create_test_spec(vec![create_test_rule(
             "person",
             RuleType::GroupDef(GroupExpression {
+                compact: false,
                 entries: vec![
                     GroupEntry {
                         key: Some(crate::ast::GroupKey::Bare("name".to_string())),
@@ -886,6 +898,7 @@ status = "busy" / "denied""#;
         let spec = create_test_spec(vec![create_test_rule(
             "person",
             RuleType::GroupDef(GroupExpression {
+                compact: false,
                 entries: vec![GroupEntry {
                     key: Some(crate::ast::GroupKey::Bare("name".to_string())),
                     value_type: TypeExpression::Builtin("text".to_string()),
@@ -925,6 +938,7 @@ status = "busy" / "denied""#;
             "entity",
             RuleType::GroupChoice(vec![
                 GroupExpression {
+                    compact: false,
                     entries: vec![GroupEntry {
                         key: Some(crate::ast::GroupKey::Bare("name".to_string())),
                         value_type: TypeExpression::Builtin("text".to_string()),
@@ -934,6 +948,7 @@ status = "busy" / "denied""#;
                     }],
                 },
                 GroupExpression {
+                    compact: false,
                     entries: vec![GroupEntry {
                         key: Some(crate::ast::GroupKey::Bare("id".to_string())),
                         value_type: TypeExpression::Builtin("int".to_string()),
@@ -1073,6 +1088,7 @@ status = "busy" / "denied""#;
         let spec = create_test_spec(vec![create_test_rule(
             "annotated_group",
             RuleType::GroupDef(GroupExpression {
+                compact: false,
                 entries: vec![
                     GroupEntry {
                         key: Some(crate::ast::GroupKey::Bare("send_field".to_string())),
@@ -1120,6 +1136,7 @@ status = "busy" / "denied""#;
         let spec = create_test_spec(vec![create_test_rule(
             "occurrences",
             RuleType::GroupDef(GroupExpression {
+                compact: false,
                 entries: vec![
                     GroupEntry {
                         key: Some(crate::ast::GroupKey::Bare("optional".to_string())),

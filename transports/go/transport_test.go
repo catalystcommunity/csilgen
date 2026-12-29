@@ -277,7 +277,10 @@ func TestDatagramCborArrayRoundTrip(t *testing.T) {
 
 func TestDatagramCompactHeaderRoundTrip(t *testing.T) {
 	dg := NewCompactDatagram(1, 0x1234, []byte{1, 2, 3})
-	b := dg.Encode()
+	b, encodeErr := dg.Encode()
+	if encodeErr != nil {
+		t.Fatal(encodeErr)
+	}
 	if b[0]>>4 != 1 {
 		t.Fatalf("version nibble: %d", b[0]>>4)
 	}
@@ -290,7 +293,11 @@ func TestDatagramCompactHeaderRoundTrip(t *testing.T) {
 	}
 
 	withEpoch := NewCompactDatagram(2, 7, []byte{9}).WithEpoch(4)
-	dec, err = DecodeCompactDatagram(withEpoch.Encode())
+	b, err = withEpoch.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err = DecodeCompactDatagram(b)
 	if err != nil {
 		t.Fatal(err)
 	}

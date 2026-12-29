@@ -1262,7 +1262,10 @@ fn first_channel_example(spec: &CsilSpecSerialized) -> Option<ChannelExample> {
             continue;
         };
         for op in &service.operations {
-            if !matches!(op.direction, CsilServiceDirection::Bidirectional) {
+            if !matches!(
+                op.direction,
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+            ) {
                 continue;
             }
             let success = success_type(op.success_output());
@@ -1318,7 +1321,7 @@ fn ocaml_handler_record(
                 CsilServiceDirection::Unidirectional => fields.push(format!(
                     "{field} = (fun _payload -> Services.transport_error ~status:0L ~message:\"unhandled in this events demo\")"
                 )),
-                CsilServiceDirection::Bidirectional => {
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay => {
                     fields.push(format!("{field} = (fun _payload -> ())"))
                 }
                 CsilServiceDirection::Reverse => {}
@@ -2157,7 +2160,9 @@ fn codec_fields(group: &CsilGroupExpression) -> Vec<CodecField> {
             })
         })
         .collect();
-    fields.sort_by(|a, b| a.key_bytes.cmp(&b.key_bytes));
+    if !group.compact {
+        fields.sort_by(|a, b| a.key_bytes.cmp(&b.key_bytes));
+    }
     fields
 }
 
@@ -2669,6 +2674,47 @@ fn emit_record_codec(
     aliases: &std::collections::HashMap<String, CsilTypeExpression>,
 ) -> (String, String) {
     let tn = ocaml_type_name(name);
+    if group.compact {
+        let fields = codec_fields(group);
+        let mut slots = Vec::new();
+        let mut names = Vec::new();
+        let mut members = Vec::new();
+        for (index, field) in fields.iter().enumerate() {
+            let label = &field.label;
+            let slot = format!("csil_slot{index}");
+            let read = format!("v.{label}");
+            let value = enc_value(
+                &field.value_type,
+                if field.optional { "csil_x" } else { &read },
+                records,
+                choices,
+                aliases,
+            );
+            let dec = dec_value(&field.value_type, &slot, records, choices, aliases);
+            if field.optional {
+                slots.push(format!(
+                    "(match {read} with Some csil_x -> {value} | None -> Cbor.Null)"
+                ));
+                members.push(format!(
+                    "{label} = (match {slot} with Cbor.Null -> None | _ -> Some ({dec}))"
+                ));
+            } else {
+                slots.push(value);
+                members.push(format!("{label} = {dec}"));
+            }
+            names.push(slot);
+        }
+        let enc = format!(
+            "encode_{tn} (v : {tn}) : Cbor.t = Cbor.Array [{}]",
+            slots.join("; ")
+        );
+        let dec = format!(
+            "decode_{tn} (csil_c : Cbor.t) : {tn} =\n  match csil_c with\n  | Cbor.Array [{}] -> {{ {} }}\n  | _ -> failwith \"invalid compact record\"",
+            names.join("; "),
+            members.join("; ")
+        );
+        return (enc, dec);
+    }
     if group.entries.is_empty() {
         // The empty group is a `unit` alias; it round-trips as an empty CBOR map.
         let enc = format!("encode_{tn} (_v : {tn}) : Cbor.t = Cbor.Map []");
@@ -3279,7 +3325,7 @@ fn emit_service_module(
                     "    (* request payload decodes to: {in_ty} *)\n    {field} : bytes -> outcome;\n"
                 ));
             }
-            CsilServiceDirection::Bidirectional => {
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay => {
                 out.push_str(&format!(
                     "    (* channel message decodes to: {in_ty} *)\n    {field} : bytes -> unit;\n"
                 ));

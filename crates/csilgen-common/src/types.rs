@@ -286,6 +286,8 @@ pub enum CsilOccurrence {
 /// CSIL group expression for WASM boundary
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CsilGroupExpression {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compact: bool,
     pub entries: Vec<CsilGroupEntry>,
 }
 
@@ -386,7 +388,10 @@ impl CsilSpecSerialized {
                 name: "ServiceError".into(),
                 position,
                 doc_comments: Vec::new(),
-                rule_type: CsilRuleType::GroupDef(CsilGroupExpression { entries }),
+                rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                    compact: false,
+                    entries,
+                }),
             });
         }
     }
@@ -468,6 +473,8 @@ impl CsilServiceOperation {
 pub enum CsilServiceDirection {
     /// Unidirectional operation (input -> output)
     Unidirectional,
+    /// Client sends a message without a reply.
+    OneWay,
     /// Bidirectional operation (input <-> output)
     Bidirectional,
     /// Reverse operation (input <- output)
@@ -780,6 +787,7 @@ mod tests {
                 CsilRule {
                     name: "User".to_string(),
                     rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                        compact: false,
                         entries: vec![CsilGroupEntry {
                             key: Some(CsilGroupKey::Bare("name".to_string())),
                             value_type: CsilTypeExpression::Builtin("text".to_string()),
@@ -1218,6 +1226,7 @@ mod tests {
                 CsilRule {
                     name: "User".to_string(),
                     rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                        compact: false,
                         entries: vec![
                             CsilGroupEntry {
                                 key: Some(CsilGroupKey::Bare("name".to_string())),

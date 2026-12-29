@@ -372,8 +372,8 @@ HandlerOutcome rpcDispatch(Handlers handlers, RpcRequest req) {
         return Reply('OptBytes',
             handlers.echoOptBytes(OptBytes.fromCbor(req.payload)).toCbor());
       case 'validate-constrained':
-        final input = Constrained.fromCbor(req.payload);
         try {
+          final input = Constrained.fromCbor(req.payload);
           // The typed error arm rides as a status-0 `ServiceError` variant.
           return Reply(
               'Constrained', handlers.validateConstrained(input).toCbor());

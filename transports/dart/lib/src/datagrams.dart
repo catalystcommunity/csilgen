@@ -22,12 +22,16 @@ final class Datagram {
 
   Datagram(this.opOrd, this.seq, this.payload);
 
-  Uint8List encode() => cbor.encode(CborArray(<Cbor>[
+  Uint8List encode({int max = maxDatagramDefault}) {
+    final out = cbor.encode(CborArray(<Cbor>[
         CborInt(version),
         CborInt(opOrd),
         CborInt(seq),
         tag24(payload),
       ]));
+    if (out.length > max) throw FrameTooLargeException(out.length, max);
+    return out;
+  }
 
   static Datagram decode(Uint8List bytes) {
     final v = cbor.decode(bytes);
@@ -83,7 +87,7 @@ final class CompactDatagram {
     return this;
   }
 
-  Uint8List encode() {
+  Uint8List encode({int max = maxDatagramDefault}) {
     final hasEpoch = epoch != null;
     final flags = hasEpoch ? _flagEpoch : 0;
     final headerLen = hasEpoch ? 5 : 4;
@@ -97,6 +101,7 @@ final class CompactDatagram {
     out[3] = seq & 0xff;
     if (hasEpoch) out[4] = epoch! & 0xff;
     out.setRange(headerLen, out.length, body);
+    if (out.length > max) throw FrameTooLargeException(out.length, max);
     return out;
   }
 

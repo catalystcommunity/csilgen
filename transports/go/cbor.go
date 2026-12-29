@@ -142,7 +142,7 @@ func decodeValue(b []byte) (cborValue, int, error) {
 // declared length is checked against the remaining input, but one input byte can
 // become a much larger value, so reserving the full declared length lets a small
 // frame reserve a large multiple of its size at every nesting level.
-const preallocLimit = 1024
+const preallocLimit = 1
 
 func decodeValueDepth(b []byte, depth int) (cborValue, int, error) {
 	if depth > 64 {

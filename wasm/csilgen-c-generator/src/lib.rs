@@ -1740,6 +1740,7 @@ fn emit_control_check(out: &mut String, fc: &FieldCheck, op: &CsilControlOperato
 /// at generation time, never at runtime — the wire map comes out deterministic
 /// without a runtime sort.
 struct CodecField {
+    compact: bool,
     name: String,
     // The C struct member the value lives in: the wire name with the keyword
     // escape applied, matching what `emit_field` declared.
@@ -1780,6 +1781,7 @@ fn codec_fields(group: &CsilGroupExpression) -> Vec<CodecField> {
         .iter()
         .filter_map(|entry| {
             entry_field_name(&entry.key).map(|name| CodecField {
+                compact: group.compact,
                 key_bytes: cbor_text_key_bytes(&name),
                 member: c_member(&name),
                 name,
@@ -1788,7 +1790,9 @@ fn codec_fields(group: &CsilGroupExpression) -> Vec<CodecField> {
             })
         })
         .collect();
-    fields.sort_by(|a, b| a.key_bytes.cmp(&b.key_bytes));
+    if !group.compact {
+        fields.sort_by(|a, b| a.key_bytes.cmp(&b.key_bytes));
+    }
     fields
 }
 
@@ -2167,11 +2171,13 @@ fn emit_enc_array_body(
     warnings: &mut Vec<GeneratorWarning>,
 ) {
     let member = &field.member;
-    out.push_str(&format!(
-        "{indent}if (csilc_w_text(b, \"{}\", {})) return -1;\n",
-        field.name,
-        key_len(&field.name)
-    ));
+    if !field.compact {
+        out.push_str(&format!(
+            "{indent}if (csilc_w_text(b, \"{}\", {})) return -1;\n",
+            field.name,
+            key_len(&field.name)
+        ));
+    }
     out.push_str(&format!(
         "{indent}if (csilc_w_array_head(b, v->{member}_count)) return -1;\n"
     ));
@@ -2280,11 +2286,13 @@ fn emit_enc_map_body(
 ) {
     let (key, value) = kv;
     let member = &field.member;
-    out.push_str(&format!(
-        "{indent}if (csilc_w_text(b, \"{}\", {})) return -1;\n",
-        field.name,
-        key_len(&field.name)
-    ));
+    if !field.compact {
+        out.push_str(&format!(
+            "{indent}if (csilc_w_text(b, \"{}\", {})) return -1;\n",
+            field.name,
+            key_len(&field.name)
+        ));
+    }
     out.push_str(&format!(
         "{indent}if (csilc_w_map_head(b, v->{member}_count)) return -1;\n"
     ));
@@ -2312,10 +2320,14 @@ fn emit_enc_field(
 ) {
     let member = &field.member;
     let klen = key_len(&field.name);
-    let key_write = format!(
-        "    if (csilc_w_text(b, \"{}\", {klen})) return -1;\n",
-        field.name
-    );
+    let key_write = if field.compact {
+        String::new()
+    } else {
+        format!(
+            "    if (csilc_w_text(b, \"{}\", {klen})) return -1;\n",
+            field.name
+        )
+    };
     let base = unwrap_constrained(&field.value_type);
     match base {
         CsilTypeExpression::Array { element_type, .. } => {
@@ -2392,14 +2404,22 @@ fn emit_enc_field(
 fn emit_dec_field(
     out: &mut String,
     field: &CodecField,
+    index: usize,
     scope: &CodecScope,
     warnings: &mut Vec<GeneratorWarning>,
 ) {
     let member = &field.member;
-    out.push_str(&format!(
-        "    csilc_f = csilc_map_get(m, \"{}\");\n",
-        field.name
-    ));
+    if field.compact {
+        out.push_str(&format!("    csilc_f = &m->as.array.items[{index}];\n"));
+        if field.optional {
+            out.push_str("    if (csilc_f->kind == CSILC_NULL) csilc_f = NULL;\n");
+        }
+    } else {
+        out.push_str(&format!(
+            "    csilc_f = csilc_map_get(m, \"{}\");\n",
+            field.name
+        ));
+    }
     let base = unwrap_constrained(&field.value_type);
     match base {
         CsilTypeExpression::Array { element_type, .. } => {
@@ -2584,6 +2604,7 @@ fn emit_record_codec(
     out: &mut String,
     name: &str,
     group: &CsilGroupExpression,
+    validate: bool,
     scope: &CodecScope,
     warnings: &mut Vec<GeneratorWarning>,
 ) {
@@ -2596,14 +2617,21 @@ fn emit_record_codec(
     out.push_str(&format!(
         "static inline int csilc_enc_{name}(csilc_buf *b, const {name} *v) {{\n"
     ));
-    out.push_str(&format!("    size_t csilc_n = {required};\n"));
-    for field in fields.iter().filter(|f| f.optional) {
+    if group.compact {
         out.push_str(&format!(
-            "    if ({}) csilc_n++;\n",
-            enc_presence(field, &field.member)
+            "    if (csilc_w_array_head(b, {})) return -1;\n",
+            fields.len()
         ));
+    } else {
+        out.push_str(&format!("    size_t csilc_n = {required};\n"));
+        for field in fields.iter().filter(|f| f.optional) {
+            out.push_str(&format!(
+                "    if ({}) csilc_n++;\n",
+                enc_presence(field, &field.member)
+            ));
+        }
+        out.push_str("    if (csilc_w_map_head(b, csilc_n)) return -1;\n");
     }
-    out.push_str("    if (csilc_w_map_head(b, csilc_n)) return -1;\n");
     // An empty record (`{}`) reads no fields, so `v` would otherwise be an unused
     // parameter under -Wextra; the cast keeps the codec warning-clean.
     if fields.is_empty() {
@@ -2611,6 +2639,9 @@ fn emit_record_codec(
     }
     for field in &fields {
         emit_enc_field(out, field, scope, warnings);
+        if group.compact && field.optional {
+            out.push_str("    else if (csilc_w_null(b)) return -1;\n");
+        }
     }
     out.push_str("    return 0;\n}\n\n");
 
@@ -2628,13 +2659,23 @@ fn emit_record_codec(
     } else {
         out.push_str("    const csilc_value *csilc_f;\n");
     }
-    // Field order is free, but a key twice would make the value ambiguous, and a
-    // key in a longer head than needed has two byte forms.
-    out.push_str(
+    if group.compact {
+        out.push_str(&format!(
+            "    if (!m || m->kind != CSILC_ARRAY || m->as.array.count != {}) return -1;\n",
+            fields.len()
+        ));
+    } else {
+        // Field order is free, but a key twice would make the value ambiguous, and a
+        // key in a longer head than needed has two byte forms.
+        out.push_str(
         "    if (!m || m->kind != CSILC_MAP || m->as.map.duplicate || m->as.map.long_key) return -1;\n",
     );
-    for field in &fields {
-        emit_dec_field(out, field, scope, warnings);
+    }
+    for (index, field) in fields.iter().enumerate() {
+        emit_dec_field(out, field, index, scope, warnings);
+    }
+    if validate {
+        out.push_str(&format!("    if (!{name}_validate(out)) return -2;\n"));
     }
     out.push_str("    return 0;\n}\n\n");
 }
@@ -3080,7 +3121,14 @@ fn generate_codec(
                 decls.push_str(&format!(
                     "static inline int csilc_dec_{name}(const csilc_value *m, CsilCodecArena *a, {name} *out);\n"
                 ));
-                emit_record_codec(&mut bodies, name, group, &scope, warnings);
+                emit_record_codec(
+                    &mut bodies,
+                    name,
+                    group,
+                    config.generate_validation && emits_validate(group, &aliases),
+                    &scope,
+                    warnings,
+                );
             }
             TypeKind::Enum(variants) => {
                 decls.push_str(&format!(
@@ -3235,6 +3283,13 @@ fn generate_codec(
         "<string.h>".to_string(),
         "\"types.gen.h\"".to_string(),
     ];
+    if config.generate_validation
+        && typed
+            .iter()
+            .any(|(_, kind)| matches!(kind,TypeKind::Struct(g) if emits_validate(g,&aliases)))
+    {
+        includes.push("\"validation.gen.h\"".to_string());
+    }
     if config.decimal_mapping == DecimalMapping::Csil && spec_uses_builtin(input, "decimal") {
         includes.push("\"csil_decimal.gen.h\"".to_string());
     }
@@ -3321,7 +3376,8 @@ fn emit_public_wrappers(public: &mut String, name: &str, c_type: &str) {
          \x20   CsilCodecArena *a;\n\
          \x20   const csilc_value *root;\n\
          \x20   if (csilc_decode(in, len, &a, &root)) return -1;\n\
-         \x20   if (csilc_dec_{name}(root, a, out)) {{ csil_codec_arena_free(a); return -1; }}\n\
+         \x20   int result = csilc_dec_{name}(root, a, out);\n\
+         \x20   if (result) {{ csil_codec_arena_free(a); return result; }}\n\
          \x20   *owner = a;\n\
          \x20   return 0;\n}}\n\n"
     ));
@@ -3823,7 +3879,7 @@ fn emit_handlers_struct(
                     ));
                 }
             }
-            CsilServiceDirection::Bidirectional => {
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay => {
                 let in_type = base_c_type(&op.input_type, config);
                 // Fire-and-forget inbound: the router decodes and dispatches here.
                 content.push_str(&format!(
@@ -3877,7 +3933,10 @@ fn emit_channel_router(content: &mut String, name: &str, service: &CsilServiceDe
         service_base(name)
     ));
     for op in &service.operations {
-        if !matches!(op.direction, CsilServiceDirection::Bidirectional) {
+        if !matches!(
+            op.direction,
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+        ) {
             continue;
         }
         let method = handler_member(op);
@@ -3914,7 +3973,10 @@ fn emit_channel_router_compact(content: &mut String, name: &str, service: &CsilS
     ));
     content.push_str("    switch (op) {\n");
     for op in &service.operations {
-        if !matches!(op.direction, CsilServiceDirection::Bidirectional) {
+        if !matches!(
+            op.direction,
+            CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+        ) {
             continue;
         }
         let Some(op_id) = op.wire_id else {
@@ -4527,7 +4589,10 @@ fn first_channel_example(input: &WasmGeneratorInput, config: &CConfig) -> Option
             continue;
         };
         for op in &service.operations {
-            if !matches!(op.direction, CsilServiceDirection::Bidirectional) {
+            if !matches!(
+                op.direction,
+                CsilServiceDirection::Bidirectional | CsilServiceDirection::OneWay
+            ) {
                 continue;
             }
             let success = success_type(op.success_output());
@@ -5548,7 +5613,7 @@ static inline void *csilc_arena_alloc(CsilCodecArena *a, size_t size) {
  * become a much larger value, so reserving the full declared length lets a small
  * frame reserve a large multiple of its size at every nesting level. Past this
  * bound, the storage doubles only as elements are actually read. */
-#define CSILC_PREALLOC_LIMIT 1024u
+#define CSILC_PREALLOC_LIMIT 1u
 
 /* A bump arena cannot resize in place, so growth copies into a fresh allocation.
  * The abandoned block is freed with the arena; doubling keeps that waste below

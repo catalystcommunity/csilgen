@@ -53,6 +53,11 @@ rows = [
     # Dynamic maps: keys in bytewise order of their encoding, so a shorter text key
     # sorts first ("b" is 61 62, "aa" is 62 61 61), and the int keys sort as
     # 1 (01), 10 (0a), -1 (20).
+    ("compact-absent", "position", "ok", bytes.fromhex("8301f621"), None),
+    ("compact-present", "position", "ok", bytes.fromhex("8301f521"), None),
+    ("compact-short", "position", "err", bytes.fromhex("820121"), None),
+    ("compact-long", "position", "err", bytes.fromhex("8401f52100"), None),
+    ("compact-map", "position", "err", bytes.fromhex("a0"), None),
     ("sorted-maps", "holder", "ok", holder(counts(("b", 1), ("aa", 2)), SORTED_LABELS), None),
     ("empty-maps", "holder", "ok", holder(EMPTY, EMPTY), None),
     ("unsorted-text-keys", "holder", "err", holder(counts(("aa", 2), ("b", 1)), EMPTY), None),

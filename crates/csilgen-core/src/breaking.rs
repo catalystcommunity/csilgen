@@ -139,6 +139,18 @@ fn compare_rules(
 ) {
     // Check for rule type changes
     match (&current.rule_type, &new.rule_type) {
+        (
+            RuleType::TypeDef(TypeExpression::Group(old)),
+            RuleType::TypeDef(TypeExpression::Group(next)),
+        ) => {
+            compare_group_expressions(
+                breaking_changes,
+                non_breaking_changes,
+                &current.name,
+                old,
+                next,
+            );
+        }
         (RuleType::TypeDef(old_type), RuleType::TypeDef(new_type)) => {
             compare_type_expressions(
                 breaking_changes,
@@ -224,6 +236,44 @@ fn compare_group_expressions(
     old_group: &GroupExpression,
     new_group: &GroupExpression,
 ) {
+    if old_group.compact || new_group.compact {
+        let layout = |g: &GroupExpression| {
+            let fields = g
+                .entries
+                .iter()
+                .map(|e| {
+                    let key = match &e.key {
+                        Some(GroupKey::Bare(k) | GroupKey::Literal(LiteralValue::Text(k))) => {
+                            k.as_str()
+                        }
+                        _ => "<unnamed>",
+                    };
+                    if matches!(e.occurrence, Some(Occurrence::Optional)) {
+                        format!("?{key}")
+                    } else {
+                        key.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            if g.compact {
+                format!("[{fields}]")
+            } else {
+                format!("{{{fields}}}")
+            }
+        };
+        let old_type = layout(old_group);
+        let new_type = layout(new_group);
+        if old_type != new_type {
+            breaking_changes.push(BreakingChange::FieldTypeChanged {
+                rule_name: rule_name.into(),
+                field_name: "compact record layout".into(),
+                old_type,
+                new_type,
+            });
+            return;
+        }
+    }
     // Build field maps for comparison
     let old_fields = build_field_map(&old_group.entries);
     let new_fields = build_field_map(&new_group.entries);
@@ -1067,6 +1117,7 @@ mod tests {
     #[test]
     fn test_breaking_change_field_removed() {
         let old_group = GroupExpression {
+            compact: false,
             entries: vec![
                 create_test_group_entry(
                     Some(GroupKey::Bare("required_field".to_string())),
@@ -1084,6 +1135,7 @@ mod tests {
         };
 
         let new_group = GroupExpression {
+            compact: false,
             entries: vec![create_test_group_entry(
                 Some(GroupKey::Bare("optional_field".to_string())),
                 TypeExpression::Builtin("text".to_string()),
@@ -1118,6 +1170,7 @@ mod tests {
     #[test]
     fn test_breaking_change_field_visibility_changed() {
         let old_group = GroupExpression {
+            compact: false,
             entries: vec![create_test_group_entry(
                 Some(GroupKey::Bare("test_field".to_string())),
                 TypeExpression::Builtin("text".to_string()),
@@ -1127,6 +1180,7 @@ mod tests {
         };
 
         let new_group = GroupExpression {
+            compact: false,
             entries: vec![create_test_group_entry(
                 Some(GroupKey::Bare("test_field".to_string())),
                 TypeExpression::Builtin("text".to_string()),
@@ -1161,6 +1215,7 @@ mod tests {
     #[test]
     fn test_breaking_change_constraint_more_restrictive() {
         let old_group = GroupExpression {
+            compact: false,
             entries: vec![create_test_group_entry(
                 Some(GroupKey::Bare("text_field".to_string())),
                 TypeExpression::Builtin("text".to_string()),
@@ -1172,6 +1227,7 @@ mod tests {
         };
 
         let new_group = GroupExpression {
+            compact: false,
             entries: vec![create_test_group_entry(
                 Some(GroupKey::Bare("text_field".to_string())),
                 TypeExpression::Builtin("text".to_string()),
@@ -1208,6 +1264,7 @@ mod tests {
     #[test]
     fn test_non_breaking_change_field_made_optional() {
         let old_group = GroupExpression {
+            compact: false,
             entries: vec![create_test_group_entry(
                 Some(GroupKey::Bare("test_field".to_string())),
                 TypeExpression::Builtin("int".to_string()),
@@ -1217,6 +1274,7 @@ mod tests {
         };
 
         let new_group = GroupExpression {
+            compact: false,
             entries: vec![create_test_group_entry(
                 Some(GroupKey::Bare("test_field".to_string())),
                 TypeExpression::Builtin("int".to_string()),
@@ -1296,6 +1354,7 @@ mod tests {
     #[test]
     fn test_field_dependency_changed() {
         let old_group = GroupExpression {
+            compact: false,
             entries: vec![create_test_group_entry(
                 Some(GroupKey::Bare("dependent_field".to_string())),
                 TypeExpression::Builtin("text".to_string()),
@@ -1308,6 +1367,7 @@ mod tests {
         };
 
         let new_group = GroupExpression {
+            compact: false,
             entries: vec![create_test_group_entry(
                 Some(GroupKey::Bare("dependent_field".to_string())),
                 TypeExpression::Builtin("text".to_string()),

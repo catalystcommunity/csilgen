@@ -13,7 +13,7 @@ the two relate.
 
 ## Map keys are the CSIL field names, verbatim
 
-A group/record encodes as a CBOR map whose keys are the **CSIL field names as
+By default, a record encodes as a CBOR map whose keys are the **CSIL field names as
 written in the `.csil` source** — snake_case, unchanged. Generators map those
 field names to each language's local naming convention for the in-memory type
 (Go `PascalCase`, TypeScript `camelCase`, Rust/Python snake_case), but the **wire
@@ -27,6 +27,29 @@ Task = { uuid: text, current_state: text, payload: bytes }
 
 every party encodes the map keys `uuid`, `current_state`, `payload` — never
 `Uuid`, `currentState`, or any case-folded variant.
+
+### Compact records
+
+Put `@compact` before a named record to use a CBOR array.
+
+```csil
+@compact
+Position = { longitude: int, ? boost: bool, y: int }
+```
+
+Each field has one slot in declaration order. For example, the values
+`longitude = 1` and `y = -2` with no boost give `83 01 f6 21` in hexadecimal.
+A decoder must reject a map or an array with an incorrect slot count.
+
+Use a unique name for each field. Use an array field for repeated values.
+An absent optional field uses CBOR null. An optional field cannot also
+accept an explicit null. A default does not remove a slot.
+A nested record uses its own encoding. The envelope profile has no effect
+on the record encoding.
+
+Run `csilgen breaking` before you change a compact record. A change to the
+encoding, order, field count, or optional status can break compatibility.
+Use a new record name if old and new peers must operate at the same time.
 
 ### Per-language notes
 
@@ -72,9 +95,8 @@ for each value:
   has two byte forms, and the order check could accept a map that a canonical
   encoder never writes.
 
-A record (group) is different. The encoder writes its fields in declared order.
-The decoder accepts the fields in any order, but it rejects a key that occurs two
-times.
+For a record map, the encoder uses canonical key order. The decoder accepts
+any key order and rejects duplicate keys. For a compact record, use declaration order.
 
 ### Difference from CDDL and CBOR, and why
 

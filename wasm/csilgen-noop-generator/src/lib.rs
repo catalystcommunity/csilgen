@@ -311,6 +311,7 @@ mod tests {
                 CsilRule {
                     name: "User".to_string(),
                     rule_type: CsilRuleType::GroupDef(CsilGroupExpression {
+                        compact: false,
                         entries: vec![
                             CsilGroupEntry {
                                 key: Some(CsilGroupKey::Bare("name".to_string())),

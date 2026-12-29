@@ -317,6 +317,10 @@ fn dispatch<H: Interop<Context = ()>>(handlers: &H, req: &RpcRequest) -> Handler
                     Err(e) => HandlerOutcome::Transport(Status::Internal, e.to_string()),
                 }
             }
+            Err(e) if e.validation_message().is_some() => {
+                let refusal = ServiceError { code: 422, message: e.to_string() };
+                reply("ServiceError", interop_api::encode_service_error(&refusal))
+            }
             Err(e) => HandlerOutcome::Transport(Status::MalformedEnvelope, e.to_string()),
         },
         other => {

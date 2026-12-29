@@ -263,6 +263,13 @@ fn validate_rules(spec: &CsilSpec, parallel: bool) -> Result<()> {
         .collect();
     let mut errors = validate_unique_rule_names(spec).err().unwrap_or_default();
     errors.extend(validate_wire_ids(spec));
+    for rule in &spec.rules {
+        if let RuleType::TypeDef(TypeExpression::Group(group)) = &rule.rule_type
+            && group.compact
+        {
+            validate_compact(group, &rule.name, spec, &mut errors);
+        }
+    }
 
     let check = |rules: &[Rule]| {
         let mut issues = Vec::new();
@@ -291,6 +298,54 @@ fn validate_rules(spec: &CsilSpec, parallel: bool) -> Result<()> {
         bail!("Validation errors:\n{}", messages.join("\n"));
     }
     Ok(())
+}
+
+// A null slot must identify absence without loss of an explicit null value.
+fn nullable(ty: &TypeExpression, spec: &CsilSpec, seen: &mut HashSet<String>) -> bool {
+    match ty {
+        TypeExpression::Builtin(name) => matches!(name.as_str(), "null" | "nil" | "any"),
+        TypeExpression::Literal(LiteralValue::Null) => true,
+        TypeExpression::Choice(arms) => arms.iter().any(|arm| nullable(arm, spec, seen)),
+        TypeExpression::Constrained { base_type, .. } => nullable(base_type, spec, seen),
+        TypeExpression::Reference(name) if seen.insert(name.clone()) => {
+            spec.rules.iter().any(|rule| {
+                rule.name == *name
+                    && matches!(&rule.rule_type,RuleType::TypeDef(t) if nullable(t,spec,seen))
+            })
+        }
+        _ => false,
+    }
+}
+
+fn validate_compact(
+    group: &GroupExpression,
+    name: &str,
+    spec: &CsilSpec,
+    errors: &mut Vec<ValidationError>,
+) {
+    let mut keys = HashSet::new();
+    for entry in &group.entries {
+        let field = match &entry.key {
+            Some(GroupKey::Bare(k) | GroupKey::Literal(LiteralValue::Text(k))) => Some(k),
+            _ => None,
+        };
+        let reason = if field.is_none_or(|k| !keys.insert(k)) {
+            "Each slot must have a unique field name"
+        } else if !matches!(entry.occurrence, None | Some(Occurrence::Optional)) {
+            "Use an array field for repeated values"
+        } else if entry.occurrence.is_some()
+            && nullable(&entry.value_type, spec, &mut HashSet::new())
+        {
+            "An optional slot uses null for absence and cannot also accept null"
+        } else {
+            continue;
+        };
+        errors.push(ValidationError::InvalidConstraint {
+            field_context: field.map_or_else(|| name.to_string(), |k| format!("{name}.{k}")),
+            constraint: "@compact".into(),
+            reason: reason.into(),
+        });
+    }
 }
 
 /// Validate that all rule names in the spec are unique
@@ -1597,6 +1652,7 @@ mod tests {
         let spec = create_test_spec(vec![create_test_rule(
             "User",
             RuleType::TypeDef(TypeExpression::Group(GroupExpression {
+                compact: false,
                 entries: vec![GroupEntry {
                     key: Some(GroupKey::Bare("password".to_string())),
                     value_type: TypeExpression::Builtin("text".to_string()),
@@ -1621,6 +1677,7 @@ mod tests {
         let spec = create_test_spec(vec![create_test_rule(
             "Order",
             RuleType::TypeDef(TypeExpression::Group(GroupExpression {
+                compact: false,
                 entries: vec![GroupEntry {
                     key: Some(GroupKey::Bare("expedite_fee".to_string())),
                     value_type: TypeExpression::Builtin("int".to_string()),
@@ -1645,6 +1702,7 @@ mod tests {
         let spec = create_test_spec(vec![create_test_rule(
             "User",
             RuleType::TypeDef(TypeExpression::Group(GroupExpression {
+                compact: false,
                 entries: vec![GroupEntry {
                     key: Some(GroupKey::Bare("username".to_string())),
                     value_type: TypeExpression::Builtin("text".to_string()),
@@ -1669,6 +1727,7 @@ mod tests {
         let spec = create_test_spec(vec![create_test_rule(
             "Test",
             RuleType::TypeDef(TypeExpression::Group(GroupExpression {
+                compact: false,
                 entries: vec![
                     GroupEntry {
                         key: Some(GroupKey::Bare("field_a".to_string())),
@@ -1707,6 +1766,7 @@ mod tests {
         let spec = create_test_spec(vec![create_test_rule(
             "User",
             RuleType::TypeDef(TypeExpression::Group(GroupExpression {
+                compact: false,
                 entries: vec![GroupEntry {
                     key: Some(GroupKey::Bare("username".to_string())),
                     value_type: TypeExpression::Builtin("text".to_string()),
@@ -1727,6 +1787,7 @@ mod tests {
         let spec = create_test_spec(vec![create_test_rule(
             "User",
             RuleType::TypeDef(TypeExpression::Group(GroupExpression {
+                compact: false,
                 entries: vec![
                     GroupEntry {
                         key: Some(GroupKey::Bare("password".to_string())),
@@ -1772,6 +1833,7 @@ mod tests {
                 operations: vec![ServiceOperation {
                     name: "create-user".to_string(),
                     input_type: TypeExpression::Group(GroupExpression {
+                        compact: false,
                         entries: vec![GroupEntry {
                             key: Some(GroupKey::Bare("password".to_string())),
                             value_type: TypeExpression::Builtin("text".to_string()),
@@ -1781,6 +1843,7 @@ mod tests {
                         }],
                     }),
                     output_type: TypeExpression::Group(GroupExpression {
+                        compact: false,
                         entries: vec![GroupEntry {
                             key: Some(GroupKey::Bare("id".to_string())),
                             value_type: TypeExpression::Builtin("int".to_string()),
@@ -1810,6 +1873,7 @@ mod tests {
                 operations: vec![ServiceOperation {
                     name: "send-message".to_string(),
                     input_type: TypeExpression::Group(GroupExpression {
+                        compact: false,
                         entries: vec![GroupEntry {
                             key: Some(GroupKey::Bare("content".to_string())),
                             value_type: TypeExpression::Builtin("text".to_string()),
@@ -1819,6 +1883,7 @@ mod tests {
                         }],
                     }),
                     output_type: TypeExpression::Group(GroupExpression {
+                        compact: false,
                         entries: vec![GroupEntry {
                             key: Some(GroupKey::Bare("message_id".to_string())),
                             value_type: TypeExpression::Builtin("int".to_string()),
@@ -1884,6 +1949,7 @@ mod tests {
                 operations: vec![ServiceOperation {
                     name: "invalid-op".to_string(),
                     input_type: TypeExpression::Group(GroupExpression {
+                        compact: false,
                         entries: vec![GroupEntry {
                             key: Some(GroupKey::Bare("field".to_string())),
                             value_type: TypeExpression::Builtin("text".to_string()),
@@ -1916,6 +1982,7 @@ mod tests {
         let spec = create_test_spec(vec![create_test_rule(
             "OrderChain",
             RuleType::TypeDef(TypeExpression::Group(GroupExpression {
+                compact: false,
                 entries: vec![
                     GroupEntry {
                         key: Some(GroupKey::Bare("customer_type".to_string())),
@@ -1957,6 +2024,7 @@ mod tests {
         let spec = create_test_spec(vec![create_test_rule(
             "ConstraintTest",
             RuleType::TypeDef(TypeExpression::Group(GroupExpression {
+                compact: false,
                 entries: vec![
                     GroupEntry {
                         key: Some(GroupKey::Bare("username".to_string())),
@@ -1994,6 +2062,7 @@ mod tests {
         let spec = create_test_spec(vec![create_test_rule(
             "ChoiceTest",
             RuleType::TypeDef(TypeExpression::Group(GroupExpression {
+                compact: false,
                 entries: vec![GroupEntry {
                     key: Some(GroupKey::Bare("status".to_string())),
                     value_type: TypeExpression::Choice(vec![
@@ -2018,6 +2087,7 @@ mod tests {
         let spec = create_test_spec(vec![create_test_rule(
             "MultiErrorTest",
             RuleType::TypeDef(TypeExpression::Group(GroupExpression {
+                compact: false,
                 entries: vec![
                     GroupEntry {
                         key: Some(GroupKey::Bare("field1".to_string())),
@@ -2085,7 +2155,10 @@ mod tests {
 
         let spec = create_test_spec(vec![create_test_rule(
             "LargeGroup",
-            RuleType::TypeDef(TypeExpression::Group(GroupExpression { entries })),
+            RuleType::TypeDef(TypeExpression::Group(GroupExpression {
+                compact: false,
+                entries,
+            })),
         )]);
 
         let result = validate_spec(&spec);
@@ -2095,6 +2168,7 @@ mod tests {
     #[test]
     fn test_validate_deeply_nested_groups() {
         let inner_group = GroupExpression {
+            compact: false,
             entries: vec![GroupEntry {
                 key: Some(GroupKey::Bare("inner_field".to_string())),
                 value_type: TypeExpression::Builtin("text".to_string()),
@@ -2107,6 +2181,7 @@ mod tests {
         };
 
         let middle_group = GroupExpression {
+            compact: false,
             entries: vec![GroupEntry {
                 key: Some(GroupKey::Bare("middle_field".to_string())),
                 value_type: TypeExpression::Group(inner_group),
@@ -2130,6 +2205,7 @@ mod tests {
         let spec = create_test_spec(vec![create_test_rule(
             "SelfRef",
             RuleType::TypeDef(TypeExpression::Group(GroupExpression {
+                compact: false,
                 entries: vec![GroupEntry {
                     key: Some(GroupKey::Bare("self_field".to_string())),
                     value_type: TypeExpression::Builtin("text".to_string()),
@@ -2197,6 +2273,7 @@ mod tests {
             create_test_rule(
                 "BaseType",
                 RuleType::TypeDef(TypeExpression::Group(GroupExpression {
+                    compact: false,
                     entries: vec![GroupEntry {
                         key: Some(GroupKey::Bare("id".to_string())),
                         value_type: TypeExpression::Builtin("int".to_string()),
@@ -2209,6 +2286,7 @@ mod tests {
             create_test_rule(
                 "ExtendedType",
                 RuleType::TypeDef(TypeExpression::Group(GroupExpression {
+                    compact: false,
                     entries: vec![
                         GroupEntry {
                             key: Some(GroupKey::Bare("base".to_string())),
@@ -2453,6 +2531,7 @@ mod tests {
         let spec = create_test_spec(vec![create_test_rule(
             "UserWithConstraints",
             RuleType::GroupDef(GroupExpression {
+                compact: false,
                 entries: vec![
                     GroupEntry {
                         key: Some(GroupKey::Bare("username".to_string())),
@@ -2510,6 +2589,7 @@ mod tests {
         let spec = create_test_spec(vec![create_test_rule(
             "MultipleErrors",
             RuleType::GroupDef(GroupExpression {
+                compact: false,
                 entries: vec![
                     GroupEntry {
                         key: Some(GroupKey::Bare("field1".to_string())),

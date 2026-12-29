@@ -28,6 +28,10 @@ pub const Datagram = struct {
     }
 
     pub fn encode(self: Datagram, alloc: std.mem.Allocator) Error![]u8 {
+        return self.encodeWithLimit(alloc, MAX_DATAGRAM_DEFAULT);
+    }
+
+    pub fn encodeWithLimit(self: Datagram, alloc: std.mem.Allocator, max: usize) Error![]u8 {
         var arena = std.heap.ArenaAllocator.init(alloc);
         defer arena.deinit();
         const a = arena.allocator();
@@ -37,7 +41,10 @@ pub const Datagram = struct {
             .{ .uint = self.seq },
             try conv.tag24(a, self.payload),
         };
-        return try cbor.encode(alloc, .{ .array = &arr });
+        const bytes = try cbor.encode(alloc, .{ .array = &arr });
+        errdefer alloc.free(bytes);
+        if (bytes.len > max) return error.FrameTooLarge;
+        return bytes;
     }
 
     pub fn eql(self: Datagram, other: Datagram) bool {
@@ -86,7 +93,11 @@ pub const CompactDatagram = struct {
         return d;
     }
 
-    pub fn encode(self: CompactDatagram, alloc: std.mem.Allocator) std.mem.Allocator.Error![]u8 {
+    pub fn encode(self: CompactDatagram, alloc: std.mem.Allocator) Error![]u8 {
+        return self.encodeWithLimit(alloc, MAX_DATAGRAM_DEFAULT);
+    }
+
+    pub fn encodeWithLimit(self: CompactDatagram, alloc: std.mem.Allocator, max: usize) Error![]u8 {
         var out = std.ArrayList(u8).init(alloc);
         errdefer out.deinit();
         const flags: u8 = if (self.epoch != null) FLAG_EPOCH else 0;
@@ -96,6 +107,7 @@ pub const CompactDatagram = struct {
         try out.append(@intCast(self.seq & 0xff));
         if (self.epoch) |e| try out.append(e);
         try out.appendSlice(self.body);
+        if (out.items.len > max) return error.FrameTooLarge;
         return try out.toOwnedSlice();
     }
 
