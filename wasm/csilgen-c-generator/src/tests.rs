@@ -3983,3 +3983,42 @@ int main(void) {{
         assert_eq!(out, "ok\n");
     }
 }
+
+#[test]
+fn compact_optional_list_distinguishes_empty_and_absent() {
+    let mut entry = bare_entry(
+        "items",
+        CsilTypeExpression::Array {
+            element_type: Box::new(builtin("int")),
+            occurrence: None,
+        },
+    );
+    entry.occurrence = Some(CsilOccurrence::Optional);
+    let mut rule = record_typedef("Bag", vec![entry]);
+    let CsilRuleType::TypeDef(CsilTypeExpression::Group(group)) = &mut rule.rule_type else {
+        panic!()
+    };
+    group.compact = true;
+    let (files, _) = generate_both(vec![rule]);
+    let driver = includes(&files)
+        + r#"
+#include <assert.h>
+int main(void) {
+    for (int present = 0; present <= 1; present++) {
+        uint8_t wire[] = {0x81, present ? 0x80 : 0xf6};
+        Bag bag;
+        CsilCodecArena *owner = NULL;
+        assert(!csil_decode_Bag(wire, sizeof(wire), &bag, &owner));
+        assert(bag.items_present == present && bag.items_count == 0);
+        uint8_t *bytes = NULL;
+        size_t n = 0;
+        assert(!csil_encode_Bag(&bag, &bytes, &n));
+        assert(n == sizeof(wire) && !memcmp(wire, bytes, n));
+        free(bytes);
+        csil_codec_arena_free(owner);
+    }
+    return 0;
+}
+"#;
+    compile_and_run(&files, &driver, "compact-list");
+}

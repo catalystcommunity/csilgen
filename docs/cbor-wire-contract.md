@@ -47,6 +47,10 @@ accept an explicit null. A default does not remove a slot.
 A nested record uses its own encoding. The envelope profile has no effect
 on the record encoding.
 
+In C, set `<field>_present` to `true` for each optional inline array, map,
+or tuple that you supply in a compact record. Set this flag for an empty
+collection too. Set it to `false` to send a null slot.
+
 Run `csilgen breaking` before you change a compact record. A change to the
 encoding, order, field count, or optional status can break compatibility.
 Use a new record name if old and new peers must operate at the same time.
