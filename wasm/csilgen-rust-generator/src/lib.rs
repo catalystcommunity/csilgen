@@ -1990,6 +1990,8 @@ struct RustCodeGenerator<'a> {
     /// Set while emitting types when any struct gains a `validate` method, so the
     /// shared `ValidationError` type is injected exactly when it is referenced.
     validated_records: HashSet<String>,
+    /// Checks for non-record inputs, keyed by the generated request codec stem.
+    request_checks: HashMap<String, String>,
     needs_validation_error: bool,
     /// Set when emitted validation references `regex`, so the dependency note in
     /// the module root lists it only when actually required.
@@ -2025,10 +2027,13 @@ impl<'a> RustCodeGenerator<'a> {
                 })
                 .map(|rule| rule.name.clone()),
         );
+        // Check proposed replacements too. For example, both LobbyView and
+        // LobbyViewType can have an encoder reserved by a channel operation.
+        let declared: HashSet<_> = services.rules.iter().map(|r| r.name.as_str()).collect();
         let reserved = csilgen_common::rename_reserved(&services, |name| {
             Self::is_reserved(name)
                 || derived_types.contains(name)
-                || (public_codecs.contains(name)
+                || ((public_codecs.contains(name) || !declared.contains(name))
                     && derived_fns.contains(&Self::to_snake_case(name)))
         });
         // A rule keeps its name as written for its type, but its codec functions take
@@ -2037,6 +2042,25 @@ impl<'a> RustCodeGenerator<'a> {
         let renamed = csilgen_common::rename_ident_collisions(&reserved, Self::to_snake_case);
         let mut generator = Self::with_spec(input, renamed);
         generator.warnings = csilgen_common::rename_warnings(&generator.spec, &input.config.target);
+        for warning in &mut generator.warnings {
+            let Some(name) = warning
+                .location
+                .as_ref()
+                .and_then(|loc| loc.context.as_deref())
+            else {
+                continue;
+            };
+            let stem = Self::to_snake_case(name);
+            if public_codecs.contains(name) && derived_fns.contains(&stem) {
+                warning.message.push_str(&format!(
+                    ". The generated function `encode_{stem}` uses this name."
+                ));
+            } else if derived_types.contains(name) {
+                warning.message.push_str(&format!(
+                    ". The generated Rust item `{name}` uses this name."
+                ));
+            }
+        }
         generator
     }
 
@@ -2048,6 +2072,7 @@ impl<'a> RustCodeGenerator<'a> {
             type_definitions: HashSet::new(),
             decimal_mapping: DecimalMapping::Csil,
             validated_records: HashSet::new(),
+            request_checks: HashMap::new(),
             needs_validation_error: false,
             uses_regex: false,
         }
@@ -2624,6 +2649,12 @@ impl<'a> RustCodeGenerator<'a> {
                     path: "services.rs".to_string(),
                     content: self.generate_services()?,
                 });
+                if let Some(content) = self.generate_rpc_routers() {
+                    files.push(GeneratedFile {
+                        path: "rpc.gen.rs".into(),
+                        content,
+                    });
+                }
             }
         }
 
@@ -2683,9 +2714,35 @@ impl<'a> RustCodeGenerator<'a> {
                 .and_then(|v| v.as_bool())
                 != Some(false);
             if emit_readme {
+                let mut content = self.generate_readme(client_quickstart)?;
+                if files.iter().any(|f| f.path == "src/rpc.gen.rs")
+                    && wanted_transports(self.input).0
+                {
+                    let name = package_name(self.input);
+                    let krate = name.replace('-', "_");
+                    content.push_str(&format!(
+                        r#"
+## Rust RPC server
+
+Add this module to the host. Adjust the path to the generated file.
+
+```rust,ignore
+mod rpc {{
+    use {krate} as api;
+    include!("../{name}/src/rpc.gen.rs");
+}}
+```
+
+Authenticate the request in the host. Call
+`rpc::serve_<service>(&handler, &context, &request)` with the service name
+in snake case. The router checks the request before it calls the handler.
+Send the returned `RpcResponse` to the client.
+"#
+                    ));
+                }
                 files.push(GeneratedFile {
                     path: "genquickstart.md".to_string(),
-                    content: self.generate_readme(client_quickstart)?,
+                    content,
                 });
             }
         }
@@ -3338,7 +3395,20 @@ fn main() {{
                     body.push_str("\n\n");
                     self.type_definitions.insert(rule.name.clone());
                 }
-                _ => {} // Services handled separately
+                CsilRuleType::ServiceDef(service) => {
+                    for op in &service.operations {
+                        if matches!(op.direction, CsilServiceDirection::Unidirectional) {
+                            let checks = self.value_checks("input", &op.input_type, &[]);
+                            if !checks.is_empty() {
+                                let stem = self.op_codec_stem(&rule.name, &op.name);
+                                self.request_checks
+                                    .insert(format!("{stem}_request"), checks.concat());
+                                self.needs_validation_error = true;
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -4095,6 +4165,80 @@ pub fn resolve_rpc_reply(
         Ok((variants, displays, dispatch))
     }
 
+    /// The host includes this file with the generated API in scope. This keeps
+    /// the transport dependency out of both flat modules and standalone crates.
+    fn generate_rpc_routers(&mut self) -> Option<String> {
+        let records = self.record_names();
+        let aliases = self.codec_aliases();
+        let mut out = String::new();
+        for rule in &self.spec.rules {
+            let CsilRuleType::ServiceDef(service) = &rule.rule_type else {
+                continue;
+            };
+            let mut arms = String::new();
+            let wire = self.spec.declared_name(&rule.name);
+            for op in &service.operations {
+                if !matches!(op.direction, CsilServiceDirection::Unidirectional) {
+                    continue;
+                }
+                let stem = self.op_codec_stem(&rule.name, &op.name);
+                let success = success_type(op.success_output());
+                let codec = |ty: &CsilTypeExpression, suffix: &str| {
+                    if Self::is_record_ref(ty, &records) {
+                        Self::to_snake_case(&Self::type_ref_name(ty))
+                    } else {
+                        format!("{stem}_{suffix}")
+                    }
+                };
+                let typed = self.reply_codec_arms(op, &records, &aliases).is_some();
+                let empty = is_null_input(&op.input_type);
+                if (!empty && !self.op_boundary_expressible(&op.input_type, &records, &aliases))
+                    || !self.op_boundary_expressible(&success, &records, &aliases)
+                    || (op.rpc_reply_arms().is_some() && !typed)
+                {
+                    self.warnings.push(GeneratorWarning {
+                        level: WarningLevel::Warning,
+                        message: format!(
+                            "No Rust RPC route for {wire}.{}. The payload has no codec.",
+                            op.name
+                        ),
+                        location: None,
+                        suggestion: Some("Use a named record for this payload.".into()),
+                    });
+                    continue;
+                }
+                let decode = if empty {
+                    String::new()
+                } else {
+                    format!("decode_{}", codec(&op.input_type, "request"))
+                };
+                let (encode, variant) = if typed {
+                    (format!("encode_{stem}_reply"), String::new())
+                } else {
+                    let variant = success
+                        .rpc_variant_name()
+                        .map(|n| format!("Some({:?})", self.spec.declared_name(n)))
+                        .unwrap_or_else(|| "None::<&str>".into());
+                    (format!("encode_{}", codec(&success, "response")), variant)
+                };
+                let method = Self::to_snake_case(&op.name);
+                arms.push_str(&format!(
+                    "    {:?} =>\n        {method}({decode}) ->\n        {encode}({variant});\n",
+                    op.name
+                ));
+            }
+            if !arms.is_empty() {
+                if out.is_empty() {
+                    out.push_str(include_str!("rpc_router.rs.txt"));
+                }
+                let name = Self::to_snake_case(&rule.name);
+                let ident = Self::service_trait_ident(&rule.name);
+                out.push_str(&format!("\ncsil_rpc_service! {{\n    serve_{name},\n    {ident},\n    {wire:?};\n{arms}}}\n"));
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
     fn generate_services(&mut self) -> Result<String, String> {
         // Built before the header so the `use super::codec::*;` import (below) can
         // be gated on whether the body actually ended up calling into the codec —
@@ -4185,7 +4329,9 @@ pub fn resolve_rpc_reply(
         if self.body_uses_types(&body) {
             content.push_str("use super::types::*;\n");
         }
-        content.push('\n');
+        if !content.ends_with("\n\n") {
+            content.push('\n');
+        }
         content.push_str(&body);
 
         Ok(content)
@@ -6187,7 +6333,22 @@ pub fn resolve_rpc_reply(
         ));
         out.push_str("    let csil_root = cbor_decode(csil_data)?;\n");
         out.push_str(&decode_binding);
-        out.push_str("    csil_decode(&csil_root)\n}\n\n");
+        if let Some(checks) = self.request_checks.get(helper) {
+            out.push_str("    let input = csil_decode(&csil_root)?;\n    let validate = || -> Result<(), ValidationError> {\n        {\n            let v = &input;\n");
+            out.push_str(checks);
+            out.push_str(
+                r#"        }
+        Ok(())
+    };
+    validate().map_err(|e| CsilCborError(format!("csil validation: {e}")))?;
+    Ok(input)
+}
+
+"#,
+            );
+        } else {
+            out.push_str("    csil_decode(&csil_root)\n}\n\n");
+        }
         Ok(out)
     }
 
@@ -7317,7 +7478,7 @@ pub fn resolve_rpc_reply(
                 continue;
             };
 
-            let checks = self.field_checks(&field_name, entry);
+            let checks = self.value_checks(&field_name, &entry.value_type, &entry.metadata);
             if checks.is_empty() {
                 continue;
             }
@@ -7374,21 +7535,49 @@ pub fn resolve_rpc_reply(
     /// All runtime guard statements for a single field, already indented for the
     /// body of a `let v = ...` / `if let Some(v) = ...` block. Length checks bind
     /// to string/bytes/collection shapes; numeric comparisons to numeric shapes.
-    fn field_checks(&mut self, field_name: &str, entry: &CsilGroupEntry) -> Vec<String> {
+    fn value_checks(
+        &mut self,
+        field_name: &str,
+        ty: &CsilTypeExpression,
+        metadata: &[CsilFieldMetadata],
+    ) -> Vec<String> {
         let mut checks = Vec::new();
-        let base = Self::value_base(&entry.value_type);
+        // Accumulate constraints on both the use and each transparent alias.
+        let mut current = ty;
+        let mut control_ops = Vec::new();
+        let mut visited = HashSet::new();
+        loop {
+            match current {
+                CsilTypeExpression::Constrained {
+                    base_type,
+                    constraints,
+                } => {
+                    control_ops.extend(constraints.iter().cloned());
+                    current = base_type;
+                }
+                CsilTypeExpression::Reference(name) if visited.insert(name) => {
+                    let Some(rule) = self.spec.rules.iter().find(|r| r.name == *name) else {
+                        break;
+                    };
+                    let CsilRuleType::TypeDef(alias) = &rule.rule_type else {
+                        break;
+                    };
+                    current = alias;
+                }
+                _ => break,
+            }
+        }
+        if control_ops.is_empty() && metadata.is_empty() {
+            return checks;
+        }
+        let base = &current.clone();
         let len_shape = Self::is_len_shape(base);
         let string_shape = Self::is_string_shape(base);
         // Disambiguates the per-pattern `OnceLock` static name when one field carries
         // more than one regex, so two hoisted statics in the same block never collide.
         let mut regex_idx = 0usize;
 
-        let control_ops: &[CsilControlOperator] = match &entry.value_type {
-            CsilTypeExpression::Constrained { constraints, .. } => constraints,
-            _ => &[],
-        };
-
-        for op in control_ops {
+        for op in &control_ops {
             match op {
                 CsilControlOperator::Size(s) if len_shape => {
                     Self::push_size_check(&mut checks, field_name, s);
@@ -7436,7 +7625,7 @@ pub fn resolve_rpc_reply(
             }
         }
 
-        for meta in &entry.metadata {
+        for meta in metadata {
             let CsilFieldMetadata::Constraint(c) = meta else {
                 continue;
             };

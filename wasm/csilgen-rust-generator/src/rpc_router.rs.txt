@@ -1,0 +1,74 @@
+// Import the generated module or crate as `api` before you include this file.
+// Authenticate the request and supply the handler context in the host.
+macro_rules! csil_rpc_service {
+    ($serve:ident, $service:ident, $wire:literal;
+        $(
+            $op:literal => $method:ident ($($decode:ident)?) -> $encode:ident ($($variant:expr)?);
+        )+
+    ) => {
+        pub fn $serve<H: api::$service + ?Sized>(
+            handler: &H,
+            ctx: &H::Context,
+            req: &::csilgen_transport::rpc::RpcRequest,
+        ) -> ::csilgen_transport::rpc::RpcResponse {
+            use ::csilgen_transport::rpc::RpcResponse;
+            use ::csilgen_transport::Status;
+            let fail = |status, message: &str| {
+                RpcResponse::transport_error(status, message).with_id(req.id)
+            };
+            if req.service != $wire {
+                return fail(Status::UnknownServiceOrOp, "unknown RPC service");
+            }
+            let encoded = match req.op.as_str() {
+                $(
+                    $op => {
+                        let result = csil_rpc_service!(
+                            @call handler, ctx, req, fail, $method $(, $decode)?
+                        );
+                        csil_rpc_service!(@reply result, fail, $encode $(, $variant)?)
+                    }
+                )+
+                _ => return fail(Status::UnknownServiceOrOp, "unknown RPC operation"),
+            };
+            match encoded {
+                Ok((variant, payload)) => RpcResponse {
+                    id: req.id,
+                    status: Status::Ok,
+                    variant: variant.map(String::from),
+                    error: None,
+                    payload,
+                },
+                Err(e) => fail(Status::Internal, &e.to_string()),
+            }
+        }
+    };
+    (@call $h:ident, $ctx:ident, $req:ident, $fail:ident, $method:ident, $decode:ident) => {{
+        // The generated decoder validates each record before it returns.
+        match api::$decode(&$req.payload) {
+            Ok(input) => $h.$method($ctx, input),
+            Err(e) => {
+                return $fail(::csilgen_transport::Status::MalformedEnvelope, &e.to_string())
+            }
+        }
+    }};
+    (@call $h:ident, $ctx:ident, $req:ident, $fail:ident, $method:ident) => {{
+        if !matches!($req.payload.as_slice(), [] | [0xf6]) {
+            return $fail(
+                ::csilgen_transport::Status::MalformedEnvelope,
+                "expected a null request",
+            );
+        }
+        $h.$method($ctx)
+    }};
+    (@reply $result:ident, $fail:ident, $encode:ident) => {
+        api::$encode($result).map(|(name, payload)| (Some(name), payload))
+    };
+    (@reply $result:ident, $fail:ident, $encode:ident, $variant:expr) => {
+        match $result {
+            Ok(value) => api::$encode(&value).map(|payload| ($variant, payload)),
+            Err(_) => {
+                return $fail(::csilgen_transport::Status::Internal, "undeclared RPC handler error")
+            }
+        }
+    };
+}

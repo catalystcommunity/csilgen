@@ -1009,3 +1009,159 @@ fn main(){
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn lobby_view_conflicts_only_with_a_generated_encoder() {
+    let view = record("LobbyView", vec![("x", builtin("int"))]);
+    let mut lobby = service(
+        "Lobby",
+        vec![
+            ("view", reference("LobbyView"), reference("LobbyView")),
+            ("view-type", reference("LobbyView"), reference("LobbyView")),
+        ],
+    );
+    let (warnings, _, files) = generate("rust-server", vec![view.clone(), lobby.clone()]);
+    assert!(warnings.is_empty());
+    assert_builds("lobby-rpc", &files);
+    let CsilRuleType::ServiceDef(def) = &mut lobby.rule_type else {
+        panic!()
+    };
+    for op in &mut def.operations {
+        op.direction = CsilServiceDirection::Bidirectional;
+    }
+    let (warnings, all, files) = generate("rust-server", vec![view, lobby]);
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("LobbyView") && w.contains("encode_lobby_view"))
+    );
+    assert!(all.contains("pub struct LobbyViewTypeType {"));
+    assert_builds("lobby-channel", &files);
+}
+
+#[test]
+fn rpc_router_validates_and_preserves_envelopes() {
+    let limited = CsilTypeExpression::Constrained {
+        base_type: Box::new(builtin("int")),
+        constraints: vec![CsilControlOperator::LessEqual(CsilLiteralValue::Integer(
+            100,
+        ))],
+    };
+    let frame = record("Frame", vec![("x", reference("Limit"))]);
+    let refusal = record("Refusal", vec![("reason", builtin("int"))]);
+    let mut lobby = service(
+        "Lobby",
+        vec![
+            (
+                "get-view",
+                reference("Frame"),
+                CsilTypeExpression::Choice(vec![reference("Frame"), reference("Refusal")]),
+            ),
+            ("level", builtin("null"), builtin("int")),
+            ("ping", builtin("text"), builtin("null")),
+            ("motion", reference("Frame"), reference("Frame")),
+            ("direct", limited.clone(), builtin("int")),
+            ("indirect", reference("Limit"), builtin("int")),
+        ],
+    );
+    let CsilRuleType::ServiceDef(def) = &mut lobby.rule_type else {
+        panic!()
+    };
+    def.operations[3].direction = CsilServiceDirection::Bidirectional;
+    let (_, _, files) = generate(
+        "rust-server",
+        vec![frame, refusal, alias("Limit", limited), lobby],
+    );
+    let dir = std::env::temp_dir().join(format!("csilgen-rpc-router-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for file in files {
+        std::fs::write(dir.join(file.path), file.content).unwrap();
+    }
+    let transport = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../transports/rust");
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        format!(
+            r#"
+[package]
+name = "rpc-router"
+version = "0.0.0"
+edition = "2021"
+[workspace]
+[[bin]]
+name = "check"
+path = "main.rs"
+[dependencies]
+csilgen-transport = {{ path = "{}" }}
+"#,
+            transport.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("main.rs"),r#"
+#[path="lib.rs"] mod api;
+include!("rpc.gen.rs");
+use api::*;
+use csilgen_transport::{rpc::{RpcRequest,RpcResponse},Status};
+use std::cell::Cell;
+struct Server;
+impl Lobby for Server {
+    type Context=Cell<usize>;
+    fn get_view(&self,c:&Self::Context,input:Frame)->Result<Frame,Refusal>{
+        c.set(c.get()+1);
+        if input.x==0 {Err(Refusal{reason:42})}else{Ok(input)}
+    }
+    fn direct(&self,_:&Self::Context,i:i64)->Result<i64,ServiceError>{assert!(i<=100);Ok(i)}
+    fn indirect(&self,_:&Self::Context,i:Limit)->Result<i64,ServiceError>{assert!(i<=100);Ok(i)}
+    fn level(&self,_:&Self::Context)->Result<i64,ServiceError>{Ok(7)}
+    fn ping(&self,_:&Self::Context,s:String)->Result<(),ServiceError>{
+        if s=="ok" {Ok(())} else {Err(ServiceError{code:1,message:"private".into()})}
+    }
+    fn motion(&self,_:&Self::Context,_:Frame)->Result<(),ServiceError>{panic!()}
+}
+fn main(){
+    let c=Cell::new(0);
+    let call=|service:&str,op:&str,payload:Vec<u8>|{
+        let req=RpcRequest::new(service,op,payload).with_id(37);
+        let reply=serve_lobby(&Server,&c,&req);
+        let res=RpcResponse::decode(&reply.encode().unwrap()).unwrap();
+        assert_eq!(res.id,Some(37));
+        res
+    };
+    let frame=|x|encode_frame(&Frame{x}).unwrap();
+    for (svc,op) in [("Other","get-view"),("Lobby","get_view"),("Lobby","motion")]{
+        assert_eq!(call(svc,op,frame(1)).status,Status::UnknownServiceOrOp);
+    }
+    for bad in [vec![0xff],frame(5000)] {
+        assert_eq!(call("Lobby","get-view",bad).status,Status::MalformedEnvelope);
+    }
+    assert_eq!(c.get(),0);
+    let good=call("Lobby","get-view",frame(100));
+    assert_eq!(good.variant.as_deref(),Some("Frame"));
+    assert_eq!(good.payload,frame(100));
+    let refused=call("Lobby","get-view",frame(0));
+    assert_eq!(refused.status,Status::Ok);
+    assert_eq!(refused.variant.as_deref(),Some("Refusal"));
+    assert_eq!(decode_refusal(&refused.payload).unwrap().reason,42);
+    assert_eq!(c.get(),2);
+    for name in ["direct","indirect"] {
+        assert_eq!(call("Lobby",name,vec![0x18,101]).status,Status::MalformedEnvelope);
+        assert_eq!(call("Lobby",name,vec![0x18,100]).payload,vec![0x18,100]);
+    }
+    assert_eq!(call("Lobby","level",vec![]).payload,vec![7]);
+    assert_eq!(call("Lobby","level",vec![1]).status,Status::MalformedEnvelope);
+    assert_eq!(call("Lobby","ping",encode_lobby_ping_request("ok").unwrap()).payload,vec![0xf6]);
+    assert_eq!(call("Lobby","ping",encode_lobby_ping_request("error").unwrap()).status,Status::Internal);
+}
+"#).unwrap();
+    let run = std::process::Command::new("cargo")
+        .current_dir(&dir)
+        .args(["run", "--offline", "--quiet"])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
