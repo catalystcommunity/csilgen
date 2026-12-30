@@ -308,11 +308,42 @@ In Rust, every generated encoder returns
 The generated `resolve_rpc_reply` helper remains for transports that were
 written before `call_reply`. New transports do not need it.
 
-The reference libraries (`transports/<language>/`) provide
-ready implementations of this seam over all three carriers (HTTP, WebSocket,
-stream) plus the matched **server** side: a dispatcher that frames/deframes
-envelopes and drives the generated router, returning a `CsilRpcResponse` with the
-correct `status`/`variant`.
+The host supplies the HTTP or WebSocket connection. See the
+[carrier table](../transports/README.md) for the available stream adapters.
+
+### Rust RPC server
+
+Use the `rust` or `rust-server` target. For a service with a supported RPC
+operation, the generator writes `rpc.gen.rs`. In a generated package, this
+file is in `src/`. Add `csilgen-transport` to the host. Import the generated
+module or crate as `api` in the module that contains the router.
+
+For example, put the generated files in `src/protocol/`. Add this code to
+`src/main.rs` for a service named `Lobby`.
+
+```rust
+mod protocol;
+mod rpc {
+    use crate::protocol as api;
+    include!("protocol/rpc.gen.rs");
+}
+```
+
+Authenticate the request in the host. Supply the context that the
+implementation of `Lobby` requires. Call
+`rpc::serve_lobby(&handler, &context, &request)`. The input is an
+`RpcRequest`. The result is an `RpcResponse` with the same request ID.
+
+The router checks the service and the operation. The decoder checks the
+input before the router calls the handler. An unknown service or operation
+returns status 2. Invalid input returns status 1. Channel operations use
+the channel routers. A declared application error returns status 0 and the
+declared error variant. A reply encoding failure returns status 6.
+
+Check generation warnings for renamed Rust items. For example, the channel
+`Lobby.view` and the record `LobbyView` can both require the function
+`encode_lobby_view`. The generator changes the Rust record name and reports
+the conflict. Use the original CSIL names on the wire.
 
 ---
 

@@ -17,10 +17,10 @@ use csilgen_transport::Status;
 use time::{format_description::well_known::Rfc3339, Date, Month, OffsetDateTime};
 
 use interop_api::{
-    decode_collections, decode_constrained, decode_nested, decode_scalars,
+    decode_collections, decode_scalars,
     decode_tick, encode_collections, encode_interop_on_tick, encode_scalars,
     route_interop_channel, ClientError, Collections, Color, Constrained,
-    CsilCborError, CsilCborValue, EchoNestedResult, IdOrName, Interop, Level, MixedStatus, Nested, OptBytes,
+    CsilCborValue, EchoNestedResult, IdOrName, Interop, Level, MixedStatus, Nested, OptBytes,
     Priority,
     Scalars, Scalars_note, Scalars_size, Season, ServiceError, ShipMode, Tick, Transport, WireReply,
 };
@@ -260,73 +260,32 @@ impl Transport for RpcTransport {
     }
 }
 
-// A reply whose payload cannot be encoded (for example a timestamp outside
-// UTC years 0001-9999) is a server-side failure, so it goes back as the
-// transport's internal status (docs/csil-rpc-transport.md section 1.2).
-fn reply(variant: &str, payload: Result<Vec<u8>, CsilCborError>) -> HandlerOutcome {
-    match payload {
-        Ok(payload) => HandlerOutcome::Reply {
-            variant: variant.to_string(),
-            payload,
-        },
-        Err(e) => HandlerOutcome::Transport(Status::Internal, e.to_string()),
-    }
+mod rpc {
+    use interop_api as api;
+    include!("../gen/src/rpc.gen.rs");
 }
 
 fn dispatch<H: Interop<Context = ()>>(handlers: &H, req: &RpcRequest) -> HandlerOutcome {
-    // Dispatch keys are the CSIL operation names verbatim (kebab-case, as written
-    // in interop.csil) — docs/cbor-wire-contract.md "RPC call naming". The reply
-    // `variant` strings below are output-type arm names, unrelated to wire naming.
-    match req.op.as_str() {
-        "echo-scalars" => match decode_scalars(&req.payload) {
-            Ok(v) => match handlers.echo_scalars(&(), v) {
-                Ok(r) => reply("Scalars", encode_scalars(&r)),
-                Err(e) => HandlerOutcome::Transport(Status::Internal, e.message),
-            },
-            Err(e) => HandlerOutcome::Transport(Status::MalformedEnvelope, e.to_string()),
-        },
-        "echo-collections" => match decode_collections(&req.payload) {
-            Ok(v) => match handlers.echo_collections(&(), v) {
-                Ok(r) => reply("Collections", encode_collections(&r)),
-                Err(e) => HandlerOutcome::Transport(Status::Internal, e.message),
-            },
-            Err(e) => HandlerOutcome::Transport(Status::MalformedEnvelope, e.to_string()),
-        },
-        "echo-nested" => match decode_nested(&req.payload) {
-            Ok(v) => match handlers.echo_nested(&(), v) {
-                Ok(r) => reply(
-                    "EchoNestedResult",
-                    interop_api::encode_echo_nested_result(&r),
-                ),
-                Err(e) => HandlerOutcome::Transport(Status::Internal, e.message),
-            },
-            Err(e) => HandlerOutcome::Transport(Status::MalformedEnvelope, e.to_string()),
-        },
-        "echo-opt-bytes" => match interop_api::decode_opt_bytes(&req.payload) {
-            Ok(v) => match handlers.echo_opt_bytes(&(), v) {
-                Ok(r) => reply("OptBytes", interop_api::encode_opt_bytes(&r)),
-                Err(e) => HandlerOutcome::Transport(Status::Internal, e.message),
-            },
-            Err(e) => HandlerOutcome::Transport(Status::MalformedEnvelope, e.to_string()),
-        },
-        "validate-constrained" => match decode_constrained(&req.payload) {
-            Ok(v) => {
-                let outcome = handlers.validate_constrained(&(), v);
-                match interop_api::encode_interop_validate_constrained_reply(outcome) {
-                    Ok((variant, payload)) => reply(variant, Ok(payload)),
-                    Err(e) => HandlerOutcome::Transport(Status::Internal, e.to_string()),
-                }
-            }
-            Err(e) if e.validation_message().is_some() => {
-                let refusal = ServiceError { code: 422, message: e.to_string() };
-                reply("ServiceError", interop_api::encode_service_error(&refusal))
-            }
-            Err(e) => HandlerOutcome::Transport(Status::MalformedEnvelope, e.to_string()),
-        },
-        other => {
-            HandlerOutcome::Transport(Status::UnknownServiceOrOp, format!("unknown op {other}"))
-        }
+    let response = rpc::serve_interop(handlers, &(), req);
+    if response.status == Status::Ok {
+        return HandlerOutcome::Reply {
+            variant: response.variant.expect("all interop replies have named types"),
+            payload: response.payload,
+        };
     }
+    let message = response.error.unwrap_or_default();
+    // The interop fixture specifies a typed 422 reply for this operation.
+    if req.op == "validate-constrained"
+        && response.status == Status::MalformedEnvelope
+        && interop_api::CsilCborError(message.clone()).validation_message().is_some()
+    {
+        let refusal = ServiceError { code: 422, message };
+        return match interop_api::encode_service_error(&refusal) {
+            Ok(payload) => HandlerOutcome::Reply { variant: "ServiceError".into(), payload },
+            Err(e) => HandlerOutcome::Transport(Status::Internal, e.to_string()),
+        };
+    }
+    HandlerOutcome::Transport(response.status, message)
 }
 
 fn rpc_server(listener: TcpListener) {
