@@ -4287,7 +4287,14 @@ fn dart_stmt(indent: usize, prefix: &str, expr: &DExpr, suffix: &str) -> String 
     let inline = expr.render(indent, indent + prefix.len(), suffix.len(), indent + 4);
     // An assignment whose right side cannot start on the `=` line moves the whole
     // right side to the next line, four columns in.
-    if prefix.ends_with("= ") && !first_line_fits(&inline, indent + prefix.len(), suffix.len()) {
+    // Keep the constructor on the assignment line if its name alone
+    // exceeds the available width on a continuation line.
+    let long_call =
+        matches!(expr, DExpr::Call { callee, .. } if indent + 4 + callee.len() + 1 > DART_WIDTH);
+    if prefix.ends_with("= ")
+        && !long_call
+        && !first_line_fits(&inline, indent + prefix.len(), suffix.len())
+    {
         return format!(
             "{}{}\n{}{}{suffix}\n",
             pad(indent),
